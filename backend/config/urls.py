@@ -46,6 +46,7 @@ api = [
     path("generations/<int:pk>", gen.GenerationDetailView.as_view()),
     path("videos", st.VideosView.as_view()),
     path("videos/<int:pk>", st.VideoDetailView.as_view()),
+    path("videos/<int:pk>/approve", st.ApproveView.as_view()),
     path("videos/<int:pk>/retry", st.RetryView.as_view()),
     path("videos/<int:pk>/reassemble", st.ReassembleView.as_view()),
     path("videos/<int:pk>/duplicate", st.DuplicateView.as_view()),

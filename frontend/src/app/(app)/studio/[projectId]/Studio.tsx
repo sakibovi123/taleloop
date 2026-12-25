@@ -103,8 +103,9 @@ export default function Studio() {
 
   const onVideoChange = useCallback((v: Video) => {
     setProject((p) => (p ? { ...p, videos: p.videos.map((x) => (x.id === v.id ? { ...x, ...v } : x)) } : p));
-    if (v.status === "ready" || v.status === "failed") loadBilling();
-  }, [loadBilling]);
+    // Lumen posts a chat message (e.g. the storyboard's price) when a render stops, so fetch it.
+    if (!isActive(v.status)) turnDone().catch(() => {});
+  }, [turnDone]);
 
   if (error) return <ErrorText error={error} />;
   if (!project || !styles || !stage) return <PageLoading />;
@@ -224,7 +225,7 @@ export default function Studio() {
                 projectId={project.id}
                 initial={draftBrief}
                 styles={styles}
-                storyCredits={billing?.quotes.story_generate ?? 1}
+                storyCredits={billing?.creditsEnabled ? billing.quotes.story_generate : 0}
                 onTask={startStoryTask}
               />
             ) : (

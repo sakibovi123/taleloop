@@ -73,6 +73,7 @@ class VideoStatus(models.TextChoices):
     KEYFRAMES = "keyframes"
     CLIPS = "clips"
     VOICE = "voice"
+    STORYBOARD = "storyboard"  # stopped before paid animation; waiting for the user to approve the price
     ASSEMBLING = "assembling"
     READY = "ready"
     FAILED = "failed"
@@ -97,6 +98,10 @@ class Video(models.Model):
     duration_ms = models.IntegerField(default=0)
     cost_usd = models.DecimalField(max_digits=10, decimal_places=4, default=0)
     charge_key = models.CharField(max_length=200, blank=True)
+    scenario = models.JSONField(default=dict, blank=True)
+    quote = models.JSONField(default=dict, blank=True)  # prices shown to the user; see quotes.py
+    approved_usd = models.DecimalField(max_digits=10, decimal_places=4, null=True, blank=True,
+                                       help_text="Most this video may cost in total. Empty: animation not approved")
     error = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -105,7 +110,8 @@ class Video(models.Model):
 class Scene(models.Model):
     video = models.ForeignKey(Video, on_delete=models.CASCADE, related_name="scenes")
     idx = models.IntegerField()
-    narration = models.TextField()
+    narration = models.TextField(blank=True)
+    lines = models.JSONField(default=list, blank=True)  # [{"speaker", "text"}]; empty = narrator reads narration
     caption_text = models.TextField(blank=True)
     duration_ms = models.IntegerField()
     shot = models.TextField(blank=True)
@@ -116,6 +122,8 @@ class Scene(models.Model):
     keyframe_url = models.CharField(max_length=1000, blank=True)
     keyframe_remote_url = models.CharField(max_length=1000, blank=True)
     clip_url = models.CharField(max_length=1000, blank=True)
+    clip_model = models.CharField(max_length=200, blank=True)
+    still = models.BooleanField(default=False, help_text="Keep as a still image with camera movement")
     audio_url = models.CharField(max_length=1000, blank=True)
     words = models.JSONField(default=list)  # [{"word", "start", "end"}] in seconds, relative to the scene
     trim_start_ms = models.IntegerField(default=0)
@@ -134,7 +142,7 @@ class Scene(models.Model):
 
 
 class RenderJob(models.Model):
-    STEPS = ["planning", "references", "keyframes", "clips", "voice", "assembling"]
+    STEPS = ["planning", "references", "keyframes", "voice", "clips", "assembling"]
 
     video = models.ForeignKey(Video, on_delete=models.CASCADE, related_name="jobs")
     scene = models.ForeignKey(Scene, on_delete=models.CASCADE, null=True, blank=True, related_name="jobs")

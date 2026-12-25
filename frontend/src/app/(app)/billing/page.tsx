@@ -39,6 +39,16 @@ export default function BillingPage() {
   }
 
   if (!data) return error ? <ErrorText error={error} /> : <Spinner />;
+  if (!data.creditsEnabled)
+    return (
+      <div className="max-w-5xl space-y-6">
+        <PageHeader title="Billing" subtitle="Credits are turned off. Everything is free and no plan limits apply." />
+        <Card>
+          <p className="text-sm text-mute">Provider cost so far</p>
+          <p className="mt-1 text-3xl font-semibold">${data.providerCostUsd.toFixed(2)}</p>
+        </Card>
+      </div>
+    );
   const q = data.quotes;
 
   return (

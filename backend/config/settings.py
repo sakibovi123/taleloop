@@ -143,6 +143,7 @@ LLM_PROVIDER = env("LLM_PROVIDER", "fake")  # fake | openrouter
 TASKS_EAGER = env_bool("TASKS_EAGER", False)
 # How long the fake LLM takes to "stream" a reply, so the live UI can be developed offline.
 FAKE_LLM_STREAM_SECONDS = float(env("FAKE_LLM_STREAM_SECONDS", "4"))
+FAKE_AGENT_TIER = env("FAKE_AGENT_TIER", "standard")  # what the demo assistant makes; tests also use lite
 IMAGE_PROVIDER = env("IMAGE_PROVIDER", "fake")  # fake | fal
 VIDEO_PROVIDER = env("VIDEO_PROVIDER", "fake")  # fake | fal
 TTS_PROVIDER = env("TTS_PROVIDER", "fake")  # fake | fal
@@ -168,12 +169,20 @@ LLM_CHAT_MODEL = env("LLM_CHAT_MODEL", "google/gemini-2.5-flash")
 LLM_STORY_MODEL = env("LLM_STORY_MODEL", "anthropic/claude-sonnet-5.5")
 # The studio assistant calls tools, so it needs a model with reliable function calling.
 LLM_AGENT_MODEL = env("LLM_AGENT_MODEL") or LLM_STORY_MODEL
+# Longest reply per request. Without a limit, the provider budgets for the model's maximum output and can reject
+# requests (402) even when there's plenty of credit for the real cost.
+LLM_CHAT_MAX_TOKENS = int(env("LLM_CHAT_MAX_TOKENS") or 8000)  # chat and the studio assistant
+LLM_STORY_MAX_TOKENS = int(env("LLM_STORY_MAX_TOKENS") or 16000)  # stories and series outlines
+LLM_SCENES_MAX_TOKENS = int(env("LLM_SCENES_MAX_TOKENS") or 24000)  # scenarios and shot lists
 
 FAL_KEY = env("FAL_KEY", "")
 # Generate page: credits are charged from fal's listed price at this rate.
 USD_PER_CREDIT = float(env("USD_PER_CREDIT", "0.05"))
 GENERATE_POLL_SECONDS = float(env("GENERATE_POLL_SECONDS", "2"))
-GENERATE_CHARGE_CREDITS = env_bool("GENERATE_CHARGE_CREDITS", False)
+# Master switch for the whole credit system (charges, balance checks, plan tiers and length limits).
+# Off: everything is free and unlimited; usage is still logged with its provider cost.
+CREDITS_ENABLED = env_bool("CREDITS_ENABLED", False)
+GENERATE_CHARGE_CREDITS = CREDITS_ENABLED and env_bool("GENERATE_CHARGE_CREDITS", False)
 VIDEO_MODEL_BEST = env("VIDEO_MODEL_BEST", "minimax/h3-max/text-to-video")
 FAL_IMAGE_MODEL = env("FAL_IMAGE_MODEL", "fal-ai/flux/schnell")
 FAL_IMAGE_REF_MODEL = env("FAL_IMAGE_REF_MODEL", "fal-ai/bytedance/seedream/v4.5/edit")
@@ -195,6 +204,10 @@ COST_ESTIMATES = {
 
 FFMPEG_BIN = env("FFMPEG_BIN", "")
 SIGNUP_ENABLED = env_bool("SIGNUP_ENABLED", False)
+# Most one video may cost in total unless the user sets another limit in the chat.
+DEFAULT_SPENDING_LIMIT_USD = float(env("DEFAULT_SPENDING_LIMIT_USD") or 15)
+# Images and clips generated at the same time for one video.
+RENDER_PARALLEL = int(env("RENDER_PARALLEL") or 3)
 MAX_CONCURRENT_RENDERS_PER_ORG = int(env("MAX_CONCURRENT_RENDERS_PER_ORG", "2"))
 
 OAUTH = {

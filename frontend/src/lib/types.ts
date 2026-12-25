@@ -72,6 +72,8 @@ export interface Series {
   premise: string;
   episodeCount: number;
   episodeSeconds: number;
+  storytelling?: "dialogue" | "mixed" | "narrator";
+  approved?: boolean;
   outline?: { title: string; logline: string; characters: Character[]; episodes: EpisodeOutline[] };
 }
 
@@ -107,6 +109,7 @@ export type VideoStatus =
   | "keyframes"
   | "clips"
   | "voice"
+  | "storyboard"
   | "assembling"
   | "ready"
   | "failed";
@@ -131,6 +134,17 @@ export interface Scene {
   effectiveMs: number;
   sfxPrompt: string;
   sfxUrl: string;
+  lines: { speaker: string; text: string }[];
+  still: boolean;
+}
+
+export interface AnimationQuote {
+  shots: number;
+  options: { model: string; name: string; about: string; usd: number; testClipUsd: number | null; recommended?: boolean }[];
+  spentUsd: number;
+  limitUsd: number;
+  testScene: number | null;
+  testClipScene: number | null;
 }
 
 export interface Video {
@@ -155,6 +169,7 @@ export interface Video {
   error: string;
   createdAt: string;
   updatedAt: string;
+  quote: AnimationQuote | null;
   scenes?: Scene[];
   references?: { characters?: Record<string, { url: string; remote: string }> };
 }
@@ -210,6 +225,8 @@ export interface Plan {
 }
 
 export interface Billing {
+  /** False while the credit system is switched off: nothing is charged and plans don't limit anything. */
+  creditsEnabled: boolean;
   plan: string;
   planInfo: Plan;
   creditsBalance: number;

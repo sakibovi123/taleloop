@@ -189,7 +189,7 @@ export function BriefEditor({
       <ErrorText error={error} />
       {can("creator") && (
         <Button variant="primary" className="w-full py-3.5 text-base" loading={busy} disabled={brief.idea.trim().length < 3} onClick={confirm}>
-          <Sparkles className="size-5" /> Write my story · {storyCredits} credit
+          <Sparkles className="size-5" /> Write my story{storyCredits > 0 && ` · ${storyCredits} credit`}
         </Button>
       )}
     </Card>

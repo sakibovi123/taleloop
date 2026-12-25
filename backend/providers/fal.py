@@ -1,4 +1,5 @@
 import logging
+import math
 from pathlib import Path
 
 from django.conf import settings
@@ -46,6 +47,20 @@ class FalImage:
         return ImageResult(path=Path(dest), remote_url=url, cost_usd=cost, provider=model)
 
 
+def pick_duration(info, seconds):
+    """Seconds to request for a scene: the shortest the model offers that covers it. None if it has no setting."""
+    from apps.generate import shots
+
+    field = next((f for f in info["fields"] if f["name"] == "duration"), None)
+    clip = shots.clip_seconds(info)
+    if not field or not clip:
+        return None
+    nums = sorted(float(o) for o in field.get("options") or [] if str(o).replace(".", "", 1).isdigit())
+    # Free-form durations must respect the model's minimum; assemble trims the clip back to the scene length.
+    low = math.ceil(field.get("min") or 1)
+    return next((n for n in nums if n >= seconds), nums[-1] if nums else min(clip, max(low, math.ceil(seconds))))
+
+
 class FalVideo:
     name = "fal"
 
@@ -70,13 +85,9 @@ class FalVideo:
         from apps.studio.video_models import image_field
 
         info = fal_api.model_info(model)
-        names = {f["name"] for f in info["fields"]}
         args = {"prompt": prompt, image_field(info): image_remote_url or upload(image_path)}
-        clip = shots.clip_seconds(info)
-        if "duration" in names and clip:
-            field = next(f for f in info["fields"] if f["name"] == "duration")
-            nums = sorted(float(o) for o in field.get("options") or [] if str(o).replace(".", "", 1).isdigit())
-            want = next((n for n in nums if n >= seconds), nums[-1] if nums else min(clip, max(1, round(seconds))))
+        want = pick_duration(info, seconds)
+        if want:
             args["duration"] = shots.duration_value(info, want)
         out = _subscribe(model, args)
         url = (out.get("video") or {}).get("url") if isinstance(out.get("video"), dict) else None
@@ -96,7 +107,9 @@ class FalTts:
     name = "fal"
 
     def speak(self, text, voice, dest):
-        out = _subscribe(settings.FAL_TTS_MODEL, {"prompt": text, "voice": voice or "af_heart"})
+        voice = voice or "af_heart"
+        model = self._model_for(voice)
+        out = _subscribe(model, {"prompt": text, "voice": voice})
         audio_url = out["audio"]["url"]
         raw = Path(dest).with_suffix(".src")
         download(audio_url, raw)
@@ -105,8 +118,15 @@ class FalTts:
         duration = wav_duration(dest)
         words = self._words(audio_url, text, duration)
         cost = len(text) / 1000 * COST["tts_1k_chars"]
-        return TtsResult(path=Path(dest), duration=duration, words=words, cost_usd=cost,
-                         provider=settings.FAL_TTS_MODEL)
+        return TtsResult(path=Path(dest), duration=duration, words=words, cost_usd=cost, provider=model)
+
+    @staticmethod
+    def _model_for(voice):
+        """Kokoro serves each accent from its own endpoint: bf_*/bm_* voices only exist on british-english."""
+        model = settings.FAL_TTS_MODEL
+        if voice[:2] in ("bf", "bm") and model.startswith("fal-ai/kokoro/"):
+            return "fal-ai/kokoro/british-english"
+        return model
 
     def _words(self, audio_url, text, duration):
         try:

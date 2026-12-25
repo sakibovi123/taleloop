@@ -9,6 +9,8 @@ import type { Me, Role } from "@/lib/types";
 interface Session {
   me: Me;
   credits: number | null;
+  /** False while the credit system is off; hide balances, prices and plan limits. */
+  creditsEnabled: boolean;
   refresh: () => Promise<void>;
   refreshCredits: () => Promise<void>;
   can: (role: Role) => boolean;
@@ -28,10 +30,13 @@ export function SessionProvider({ children, fallback }: { children: ReactNode; f
   const router = useRouter();
   const [me, setMe] = useState<Me | null>(null);
   const [credits, setCredits] = useState<number | null>(null);
+  const [creditsEnabled, setCreditsEnabled] = useState(false);
 
   const refreshCredits = useCallback(async () => {
     try {
-      setCredits((await api.billing()).creditsBalance);
+      const billing = await api.billing();
+      setCredits(billing.creditsBalance);
+      setCreditsEnabled(billing.creditsEnabled);
     } catch {
       setCredits(null);
     }
@@ -80,6 +85,6 @@ export function SessionProvider({ children, fallback }: { children: ReactNode; f
   const role = me.activeOrganization?.role ?? "viewer";
   const can = (min: Role) => RANK[role] >= RANK[min];
   return (
-    <SessionContext.Provider value={{ me, credits, refresh, refreshCredits, can, switchOrg }}>{children}</SessionContext.Provider>
+    <SessionContext.Provider value={{ me, credits, creditsEnabled, refresh, refreshCredits, can, switchOrg }}>{children}</SessionContext.Provider>
   );
 }

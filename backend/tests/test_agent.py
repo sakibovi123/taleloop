@@ -1,6 +1,7 @@
 import shutil
 import tempfile
 
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -13,7 +14,7 @@ TMP_MEDIA = tempfile.mkdtemp(prefix="postlume-agent-test-")
 
 
 @override_settings(SIGNUP_ENABLED=True, MEDIA_ROOT=TMP_MEDIA, TASKS_EAGER=True, FAKE_LLM_STREAM_SECONDS=0,
-                   MAX_CONCURRENT_RENDERS_PER_ORG=2)
+                   MAX_CONCURRENT_RENDERS_PER_ORG=2, CREDITS_ENABLED=True, FAKE_AGENT_TIER="lite")
 class AssistantTests(TestCase):
     @classmethod
     def tearDownClass(cls):
@@ -21,6 +22,7 @@ class AssistantTests(TestCase):
         shutil.rmtree(TMP_MEDIA, ignore_errors=True)
 
     def setUp(self):
+        cache.clear()  # message rate limits
         self.c = APIClient()
         r = self.c.post("/api/v1/auth/register", {"email": "a@example.com", "password": "s3cret-pass!"}, format="json")
         self.org_id = r.json()["activeOrganization"]["id"]
@@ -44,7 +46,10 @@ class AssistantTests(TestCase):
 
     def write_series(self, text="A horror story about a haunted lighthouse, 3 episodes, 15 seconds each"):
         msg = self.say(text)
-        self.assertEqual([a["type"] for a in msg["actions"]], ["plan", "writing"])
+        self.assertEqual([a["type"] for a in msg["actions"]], ["plan"])
+        self.assertEqual(self.project()["stories"], [])  # nothing is written before the plan is approved
+        msg = self.say("Looks good, write it")
+        self.assertEqual([a["type"] for a in msg["actions"]], ["writing"])
         return self.project()
 
     def test_asks_for_episode_count_and_length_first(self):
@@ -55,6 +60,7 @@ class AssistantTests(TestCase):
         self.assertEqual(self.project()["stories"], [])
         before = self.balance()
         self.say("3 episodes, 15 seconds each")
+        self.say("Looks good, write it")
         p = self.project()
         self.assertEqual(p["series"]["episodeCount"], 3)
         self.assertEqual(sorted(s["episode"] for s in p["stories"]), [1, 2, 3])
@@ -236,43 +242,49 @@ class AssistantTests(TestCase):
     def set_balance(self, credits):
         Subscription.objects.filter(organization_id=self.org_id).update(credits_balance=credits)
 
-    def test_suggests_models_the_wallet_can_pay_for(self):
+    def test_suggests_the_best_models_whatever_the_wallet(self):
         import json
 
         self.write_series()
-        self.set_balance(1000)
+        self.set_balance(6)  # far too little for any AI video model
         out = self.agent().call("suggest_video_models", {}, _Rep(), 50)
         self.assertTrue(out["ok"], out)
         self.assertTrue(1 <= len(out["options"]) <= 5)
+        self.assertTrue(out["options"][0]["recommended"])
         for o in out["options"]:
-            self.assertTrue(o["affordable"])
-            self.assertLessEqual(o["creditsTotal"], 1000)
             self.assertEqual(o["creditsTotal"], o["creditsPerEpisode"] * 3)
-        self.assertIn("lite", out)
-        self.assertNotIn("fal", json.dumps(out).lower())
+        self.assertFalse(out["options"][0]["affordable"])  # shown anyway, flagged so Lumen can say so
+        self.assertNotIn("lite", out)
+        self.assertNotIn("fal", json.dumps(out).lower().replace("false", ""))
 
-    def test_no_model_fits_a_small_wallet(self):
+    @override_settings(CREDITS_ENABLED=False)
+    def test_credits_off_means_no_costs_or_limits(self):
         self.write_series()
-        self.set_balance(6)  # enough for lite (2 credits x 3 episodes), not for any AI video model
-        out = self.agent().call("suggest_video_models", {}, _Rep(), 50)
-        self.assertEqual(out["options"], [])
-        self.assertIsNotNone(out["cheapestUnaffordable"])
-        self.assertTrue(out["lite"]["affordable"])
+        self.set_balance(0)
+        agent = self.agent()
+        out = agent.call("suggest_video_models", {}, _Rep(), 50)
+        self.assertTrue(out["ok"], out)
+        self.assertNotIn("balance", out)
+        self.assertTrue(all("creditsTotal" not in o for o in out["options"]))
+        out = agent.call("render_episodes", {"mode": "all", "model": out["options"][0]["model"]}, _Rep(), 50)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(self.balance(), 0)
+        self.assertEqual(Video.objects.filter(project_id=self.p["id"]).count(), 3)
+        self.assertTrue(all(o["roughUsdPerEpisode"] > 0 for o in agent.call("suggest_video_models", {}, _Rep(), 50)["options"]))
 
-    def test_renders_with_the_picked_model_and_charges_its_price(self):
+    def test_picked_model_only_makes_storyboards_until_approved(self):
         self.write_series()
         self.set_balance(1000)
         agent = self.agent()
         option = agent.call("suggest_video_models", {}, _Rep(), 50)["options"][0]
         out = agent.call("render_episodes", {"mode": "all", "model": option["model"]}, _Rep(), 50)
         self.assertTrue(out["ok"], out)
-        self.assertEqual(out["creditsCharged"], option["creditsTotal"])
-        self.assertEqual(self.balance(), 1000 - option["creditsTotal"])
+        self.assertEqual(self.balance(), 1000 - 3 * video_credits("lite", 15))
         videos = Video.objects.filter(project_id=self.p["id"])
         self.assertEqual(videos.count(), 3)
         self.assertTrue(all(v.model.endswith(option["model"]) for v in videos))
         jobs.drain()
-        self.assertTrue(all(v.status == "ready" for v in Video.objects.filter(project_id=self.p["id"])))
+        self.assertTrue(all(v.status == "storyboard" for v in Video.objects.filter(project_id=self.p["id"])))
 
     def test_rejects_unknown_models(self):
         self.write_series()

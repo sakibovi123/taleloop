@@ -27,9 +27,9 @@ function episodesOf(project: ProjectDetail): Episode[] {
 export function SeriesEmpty({ onSend }: { onSend: (text: string) => void }) {
   const { can } = useSession();
   const steps = [
-    { icon: MessageSquareText, title: "Describe it", text: "Genre, idea, how many episodes and how long." },
-    { icon: PenLine, title: "Every episode written", text: "One story arc, the same characters throughout." },
-    { icon: Clapperboard, title: "Videos made for you", text: "All at once or one at a time, your call." },
+    { icon: MessageSquareText, title: "Describe it", text: "Your idea, the look, who tells it and how long." },
+    { icon: PenLine, title: "Approve the plan", text: "Then every episode is written, with the same characters." },
+    { icon: Clapperboard, title: "Approve the storyboard", text: "See every shot and the exact price before animating." },
     { icon: Wand2, title: "Edit by chatting", text: "\"Cut scene 2\", \"darker music\", \"add a door creak\"." },
   ];
   return (
@@ -158,6 +158,9 @@ export function SeriesPanel({
               <Badge>{series.episodeSeconds}s each</Badge>
               {brief && <Badge>{styles.presets.find((p) => p.id === brief.stylePreset)?.label ?? brief.stylePreset}</Badge>}
               {brief && <Badge>{brief.aspectRatio}</Badge>}
+              {series.storytelling && (
+                <Badge>{{ dialogue: "Characters talk", mixed: "Characters and narrator", narrator: "Narrator" }[series.storytelling]}</Badge>
+              )}
               {brief && <Badge>{brief.genre.charAt(0).toUpperCase() + brief.genre.slice(1)}</Badge>}
             </div>
           </div>

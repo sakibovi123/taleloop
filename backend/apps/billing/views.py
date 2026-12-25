@@ -17,6 +17,7 @@ def billing_dto(org):
     ledger = UsageLedger.objects.filter(organization=org)[:50]
     spent = UsageLedger.objects.filter(organization=org).aggregate(usd=Sum("estimated_cost_usd"))["usd"] or 0
     return {
+        "creditsEnabled": service.enabled(),
         "plan": sub.plan,
         "planInfo": sub.plan_info,
         "creditsBalance": sub.credits_balance,

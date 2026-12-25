@@ -1,6 +1,7 @@
 import re
 import shutil
 import subprocess
+import time
 import wave
 from functools import cache
 from pathlib import Path
@@ -50,12 +51,21 @@ def to_wav(src, dest):
 def download(url, dest):
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with httpx.stream("GET", url, timeout=300, follow_redirects=True) as r:
-        r.raise_for_status()
-        with open(dest, "wb") as f:
-            for chunk in r.iter_bytes():
-                f.write(chunk)
-    return dest
+    for wait in (2, 6, 15, None):  # results are already paid for, so ride out short outages
+        try:
+            with httpx.stream("GET", url, timeout=300, follow_redirects=True) as r:
+                r.raise_for_status()
+                with open(dest, "wb") as f:
+                    for chunk in r.iter_bytes():
+                        f.write(chunk)
+            return dest
+        except httpx.HTTPStatusError as e:
+            if wait is None or e.response.status_code < 500:
+                raise
+        except httpx.TransportError:
+            if wait is None:
+                raise
+        time.sleep(wait)
 
 
 def video_dir(video_id):

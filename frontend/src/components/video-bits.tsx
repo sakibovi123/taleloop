@@ -36,17 +36,17 @@ export const PRESET_LOOK: Record<StylePreset, { gradient: string; emoji: string;
 
 export const STEPS: { id: VideoStatus; label: string; detail: string; icon: LucideIcon }[] = [
   { id: "queued", label: "Queued", detail: "Waiting for a render slot", icon: Loader2 },
-  { id: "planning", label: "Planning scenes", detail: "Splitting the story into shots", icon: Workflow },
+  { id: "planning", label: "Directing", detail: "Scenario, then the shot list", icon: Workflow },
   { id: "references", label: "Casting characters", detail: "Locking each character's look", icon: Users },
-  { id: "keyframes", label: "Painting keyframes", detail: "One image per scene", icon: ImageIcon },
+  { id: "keyframes", label: "Drawing the storyboard", detail: "One image per shot", icon: ImageIcon },
+  { id: "voice", label: "Recording voices", detail: "Every character and sound", icon: AudioLines },
   { id: "clips", label: "Animating clips", detail: "Bringing each frame to life", icon: Film },
-  { id: "voice", label: "Recording voiceover", detail: "Narration and word timings", icon: AudioLines },
   { id: "assembling", label: "Final cut", detail: "Music, captions and edit", icon: Layers },
   { id: "ready", label: "Ready", detail: "", icon: Clapperboard },
 ];
 
 export function isActive(status: VideoStatus) {
-  return status !== "ready" && status !== "failed";
+  return status !== "ready" && status !== "failed" && status !== "storyboard";
 }
 
 export function StatusBadge({ status }: { status: VideoStatus }) {
@@ -56,6 +56,7 @@ export function StatusBadge({ status }: { status: VideoStatus }) {
         <CheckCircle2 className="size-3" /> Ready
       </Badge>
     );
+  if (status === "storyboard") return <Badge tone="accent">Needs your OK</Badge>;
   if (status === "waiting")
     return (
       <Badge>

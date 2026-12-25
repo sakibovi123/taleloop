@@ -19,7 +19,7 @@ from pipeline import jobs
 from providers.base import ProviderError
 from providers.media import public_url, video_dir
 
-from . import account_tools, ai, services, tasks, video_models
+from . import account_tools, ai, quotes, services, skills, tasks, video_models
 from .dto import story_dto
 from .models import Brief, ChatMessage, Project, Scene, Video, VideoStatus
 from .schemas import CreativeBrief
@@ -46,8 +46,8 @@ STR = {"type": "string"}
 EPISODES = {"type": "array", "items": INT}
 
 TOOLS = [
-    _fn("plan_series", "Save the series plan (also for a single video: episodeCount 1). Call only once you know "
-        "the episode count and episode length.", {
+    _fn("plan_series", "Save a plan proposal (also for a single video: episodeCount 1). Call only once the user has "
+        "told you the look, how it's told, the episode count and the length. Then show it and wait for approval.", {
             "title": STR, "premise": {**STR, "description": "The story idea in 1-3 sentences"},
             "episodeCount": {**INT, "minimum": 1, "maximum": 20},
             "episodeSeconds": {**INT, "minimum": 15, "maximum": 180},
@@ -55,28 +55,42 @@ TOOLS = [
             "stylePreset": {"type": "string", "enum": list(STYLE_PRESETS)},
             "customStyle": STR, "aspectRatio": {"type": "string", "enum": ["9:16", "16:9", "1:1"]},
             "voiceId": {"type": "string", "enum": [v["id"] for v in VOICES]},
-            "musicMood": {"type": "string", "enum": MUSIC_MOODS}, "narration": {"type": "boolean"},
-        }, ["title", "premise", "episodeCount", "episodeSeconds", "genre", "stylePreset", "aspectRatio"]),
+            "musicMood": {"type": "string", "enum": MUSIC_MOODS},
+            "storytelling": {"type": "string", "enum": ["dialogue", "mixed", "narrator"], "description":
+                             "dialogue: characters talk, no narrator. mixed: both. narrator: a voice tells it."},
+        }, ["title", "premise", "episodeCount", "episodeSeconds", "genre", "stylePreset", "storytelling", "aspectRatio"]),
     _fn("write_episodes", "Write the full story for every episode (or only the listed ones) in the background. "
-        "The user is told in the chat when it finishes.", {"episodes": EPISODES}),
+        "Only after the user approved the plan in a later message. They're told in the chat when it finishes.", {"episodes": EPISODES}),
     _fn("rewrite_episode", "Rewrite one episode's story with an instruction.",
         {"episode": INT, "instruction": STR}, ["episode", "instruction"]),
-    _fn("suggest_video_models", "The best AI video models the user's credits can pay for, for these episodes, "
-        "ranked by fit with the style, with the credit cost of each. Call before asking which model to use.", {
+    _fn("suggest_video_models", "General comparison of AI video models with rough prices, for questions before a "
+        "storyboard exists. Exact prices come from get_animation_price.", {
             "episodes": EPISODES, "style": {**STR, "description": "Style preset or a word like cinematic, anime"}}),
-    _fn("render_episodes", "Start making videos. mode 'all' queues every episode without a video (or the listed "
-        "ones); mode 'one_by_one' renders only the next episode. Only call after the user agreed and picked a "
-        "model. Pass model (a key from suggest_video_models) for an AI video model, or tier 'lite' for the "
-        "cheap no-motion option.", {
+    _fn("render_episodes", "Make storyboards: every shot drawn and every voice recorded. Stops before animation, which "
+        "needs approve_animation. mode 'one_by_one' does the next episode, 'all' every episode without one (or the "
+        "listed ones). Say the estimated cost first. tier 'lite' skips animation completely and gives moving still "
+        "images: only if the user asks for that. model is an optional preference.", {
             "mode": {"type": "string", "enum": ["all", "one_by_one"]},
-            "model": STR, "tier": {"type": "string", "enum": ["lite", "standard", "premium"]}, "episodes": EPISODES,
+            "model": STR, "tier": {"type": "string", "enum": ["lite", "standard"]}, "episodes": EPISODES,
         }, ["mode"]),
+    _fn("get_animation_price", "Exact price to animate an episode's storyboard, per model. Pass model (a name or key) to "
+        "add one the user asks about. Show the prices and wait for the user's next message.",
+        {"episode": INT, "model": STR}, ["episode"]),
+    _fn("make_test_clip", "Animate one shot with a model so the user can judge it. Only after they agreed to its price.",
+        {"episode": INT, "model": STR, "scene": INT}, ["episode", "model"]),
+    _fn("approve_animation", "Start paid animation of a storyboard. Only when the user's latest message clearly approves "
+        "this model at the price they were shown. stillsOnly finishes it for free without animating the remaining shots.",
+        {"episode": INT, "model": STR, "stillsOnly": {"type": "boolean"}}, ["episode"]),
+    _fn("set_spending_limit", "Change the most one video in this project may cost in total, in US dollars. Only when the "
+        "user asks.", {"usd": NUM}, ["usd"]),
     _fn("retry_episode", "Retry a failed episode render from the step that failed.", {"episode": INT}, ["episode"]),
     _fn("get_episode", "Full details of one episode: script and every scene with its prompts.", {"episode": INT},
         ["episode"]),
     _fn("edit_scene", "Regenerate one scene's visuals and/or narration. imagePrompt must be a complete standalone "
-        "prompt: start from the scene's current imagePrompt (get_episode) and change only what was asked.", {
+        "prompt: start from the scene's current imagePrompt (get_episode) and change only what was asked. Pass only what "
+        "changes. animate: false keeps it a still image, true gives it motion.", {
             "episode": INT, "scene": INT, "imagePrompt": STR, "motionPrompt": STR, "narration": STR,
+            "animate": {"type": "boolean"},
         }, ["episode", "scene"]),
     _fn("edit_caption", "Change the on-screen caption text of a scene (narration audio stays the same).",
         {"episode": INT, "scene": INT, "text": STR}, ["episode", "scene", "text"]),
@@ -133,50 +147,33 @@ Questions about how Postlume works:
   directly. Say "Postlume's AI models" or name the model itself (e.g. Kling 3 Pro).
 
 Postlume product guide (answer "where do I…", "can I…", "how do I…" questions from this):
-- Lumen (sidebar, top): chat with you to plan, write, render and edit episodic story videos. Each conversation is
+- Lumen (sidebar, top): chat with you to plan, write, storyboard, animate and edit episodic story videos. Each conversation is
   a project with a workspace panel on the right that shows the series, episodes, scripts and videos.
 - All models: run hundreds of AI models directly (text-to-video, image-to-video, images, audio), including long
-  multi-shot videos. Each run is charged in credits based on that model's price.
+  multi-shot videos.<<ALL_MODELS_COST>>
 - Library: every finished and in-progress video in the workspace; open, download, duplicate or delete them.
 - Plugins: connect Instagram, Facebook and YouTube accounts (admins only). Publishing videos to them from
   Postlume isn't available yet; say so plainly if asked, and suggest downloading the video to post it.
 - Team: see members and roles; admins invite people by email, change roles and remove members.
   Roles: viewer (read only), creator (make and edit videos), admin (team, plugins, plan), owner.
-- Billing: current plan, credit balance, credit history and plan changes (admins only).
-- Users can belong to several workspaces and switch between them from the avatar menu at the top right.
-- Credits: writing an episode, rendering, regenerating scenes, re-rendering edits, sound effects and All models
-  runs cost credits; "pricing" in the project state has the numbers. Failed renders are refunded.
-- Account questions (my plan, credits, what did I spend, my other projects or videos, who's on my team, which
+<<BILLING>>- Users can belong to several workspaces and switch between them from the avatar menu at the top right.
+<<CREDITS>>- Account questions (my plan, credits, what did I spend, my other projects or videos, who's on my team, which
   accounts are connected): call the matching lookup tool and answer from its result. These tools only ever see
   the signed-in user's current workspace. Never guess numbers or names.
 - You can't change the plan, invite or remove people, connect accounts or delete things for the user. Tell them
   which page does it and whether their role allows it.
 
-Making videos:
-1. You need the idea, the number of episodes and the length of each episode. If the user hasn't given the number
-   of episodes or the episode length, ask for both in one short question (offer options such as 1, 3, 5 or 10
-   episodes and 30, 60 or 90 seconds) before planning. A single video is 1 episode. Pick everything else yourself
-   (style, genre, 9:16 unless they mention YouTube or landscape, voice, music) and mention your picks briefly.
-   If preferredStylePreset is set in the project state, the user picked that look, so use it.
-2. Then call plan_series and write_episodes in the same turn. Writing runs in the background; say it's underway.
-3. When the episodes are written and the user wants the videos made, call suggest_video_models first, then ask
-   which model to use. List each option on its own line: "1. **Name**: a few words on what it's best at,
-   N credits" (the total for all the episodes), then the Lite option the same way. Mention their credit
-   balance once. If no AI model fits the balance, say so, offer Lite, fewer or shorter episodes, or more credits.
-   Also ask whether to render all episodes at once or one at a time unless they already said. Put the model
-   names in the suggestions line (up to 5). Call render_episodes with the chosen model only after they pick.
-   If the user names a model or quality up front ("use the best one", "cheapest"), pick from the options
-   yourself and confirm the cost instead of listing them all.
-4. Once videos exist, carry out edit commands with the edit tools. Episode and scene numbers are 1-based, as the
+{skills.load("content_creator")}
+
+Editing:
+- Once videos exist, carry out edit commands with the edit tools. Episode and scene numbers are 1-based, as the
    user sees them. Call get_episode when you need scene details. Several edits in one turn are applied together
-   in a single re-render, so do them all before replying. Edits need the episode's video to be finished.
-   Make all of the user's requested edits in ONE batch of parallel tool calls, numbering scenes exactly as in
-   the project state: the numbers stay valid for the whole batch even if a move or delete in it reorders scenes.
+  in a single re-render, so do them all before replying. Edits need a storyboard or a finished video.
+  Make all of the user's requested edits in ONE batch of parallel tool calls, numbering scenes exactly as in
+  the project state: the numbers stay valid for the whole batch even if a move or delete in it reorders scenes.
 
 Rules:
-- Check the credits in the project state before costly actions. If there aren't enough, say so and suggest fewer
-  episodes, shorter episodes or upgrading the plan.
-- The project state is refreshed after your tool calls, so it already includes your own changes; describe what
+<<CREDIT_RULE>>- The project state is refreshed after your tool calls, so it already includes your own changes; describe what
   you changed, not how the state looks afterwards.
 - Never claim something happened unless a tool returned ok. If a tool returns an error, explain it plainly.
 - If the user names copyrighted or franchise characters, swap in original characters with new names and designs
@@ -185,6 +182,34 @@ Rules:
 - Reply in plain conversational text, usually under 90 words. No headings or tables.
 - When there's a natural next step, end with one line: [[suggestions: reply 1 | reply 2 | reply 3]] giving 2-3
   short things the user might say next (up to 5 when they're choosing a model). Leave it out for casual chat or simple answers."""
+
+
+_CREDITS_ON = {
+    "ALL_MODELS_COST": " Each run is charged in credits based on that model's price.",
+    "BILLING": "- Billing: current plan, credit balance, credit history and plan changes (admins only).\n",
+    "CREDITS": "- Credits: writing an episode, rendering, regenerating scenes, re-rendering edits, sound effects and "
+               "All models\n  runs cost credits; \"pricing\" in the project state has the numbers. Failed renders "
+               "are refunded.\n",
+    "COST_SUFFIX": ", N credits\" (the total for all the episodes). Mention their credit balance once; if the\n"
+                   "   recommendation costs more than they have, still recommend it and say they'll need more credits",
+    "CREDIT_RULE": "- Check the credits in the project state before costly actions. If there aren't enough, say so "
+                   "and suggest\n  more credits, fewer episodes or shorter episodes.\n",
+}
+_CREDITS_OFF = {
+    "ALL_MODELS_COST": "",
+    "BILLING": "",
+    "CREDITS": "- Credits are turned off: there are no Postlume credits, balances or plans, so never mention those. "
+               "Making\n  videos still costs real money for the AI models: always give those prices in US dollars.\n",
+    "COST_SUFFIX": "\"",
+    "CREDIT_RULE": "",
+}
+
+
+def system_prompt():
+    prompt = SYSTEM
+    for key, text in (_CREDITS_ON if billing.enabled() else _CREDITS_OFF).items():
+        prompt = prompt.replace(f"<<{key}>>", text)
+    return prompt
 
 
 def context_line(client):
@@ -239,6 +264,11 @@ def models_info():
     }
 
 
+def plan_approved(series):
+    """Plans from before approvals existed count as approved."""
+    return bool(series.get("approved") or "planTurn" not in series)
+
+
 def build_state(project, org):
     sub = billing.subscription_for(org)
     plan = sub.plan_info
@@ -257,7 +287,12 @@ def build_state(project, org):
         if v:
             item["video"] = {"status": v.status, "progress": v.progress, "tier": v.tier,
                              "seconds": round(v.duration_ms / 1000), "voice": v.voice_id, "music": v.music_mood,
-                             "captions": v.captions, "error": v.error[:200]}
+                             "captions": v.captions, "error": v.error[:200], "costSoFarUsd": round(float(v.cost_usd), 2)}
+            if v.status == VideoStatus.STORYBOARD:
+                item["video"]["awaitingApproval"] = {
+                    "shots": v.quote.get("shots"), "testScene": v.quote.get("testScene"),
+                    "prices": [{k: o.get(k) for k in ("model", "name", "usd", "testClipUsd", "recommended")}
+                               for o in v.quote.get("options", [])]}
             if v.status not in services.ACTIVE:
                 item["video"]["scenes"] = [
                     {"scene": s.idx + 1, "seconds": round(s.effective_ms / 1000, 1), "narration": s.narration[:90],
@@ -266,15 +301,21 @@ def build_state(project, org):
                     for s in v.scenes.all()
                 ]
         episodes.append(item)
-    return {
+    money = {
         "credits": sub.credits_balance,
         "plan": {"name": plan["name"], "tiers": plan["tiers"], "maxSecondsPerVideo": plan["max_seconds"]},
         "pricing": {"writePerEpisode": billing.STORY_CREDITS, "renderPer10Seconds": billing.CREDITS_PER_10S,
                     "regenerateScenePer10Seconds": billing.CREDITS_PER_10S, "reRender": billing.REASSEMBLE_CREDITS,
                     "soundEffect": SFX_CREDITS},
+    } if billing.enabled() else {"creditsEnabled": False}
+    return {
+        **money,
         "aiModels": models_info(),
         "preferredStylePreset": project.style_preset or None,
-        "series": {k: series.get(k) for k in ("title", "premise", "episodeCount", "episodeSeconds")} if series else None,
+        "series": {k: series.get(k) for k in ("title", "premise", "episodeCount", "episodeSeconds", "storytelling")}
+        | {"planApproved": plan_approved(series)} if series else None,
+        "storyboardEstimateUsd": quotes.storyboard_usd(series["episodeSeconds"]) if series.get("episodeSeconds") else None,
+        "spendingLimitPerVideoUsd": quotes.limit(project),
         "logline": outline.get("logline"),
         "writingInProgress": writing,
         "renderMode": project.render_mode or None,
@@ -320,6 +361,7 @@ class Agent:
         self.client = client or {}
         self.actions = []
         self.edits = {}
+        self.reanimate = set()  # videos with shots that need new motion
         self.numbering = {}
 
     def run(self, rep):
@@ -327,7 +369,7 @@ class Agent:
         rep.stage("thinking", 10)
         for step in range(MAX_STEPS):
             state = build_state(self.p, self.org)
-            system = f"{SYSTEM}\n\n{context_line(self.client)}\n\nProject state (refreshed every turn):\n{json.dumps(state)}"
+            system = f"{system_prompt()}\n\n{context_line(self.client)}\n\nProject state (refreshed every turn):\n{json.dumps(state)}"
             out, c = providers.llm().agent(system, messages, TOOLS, state=state)
             cost += c
             if not out["tool_calls"]:
@@ -386,6 +428,8 @@ class Agent:
         return billing.subscription_for(self.org).credits_balance
 
     def _afford(self, credits):
+        if not billing.enabled():
+            return
         pending = sum(max(billing.REASSEMBLE_CREDITS, e["credits"]) for e in self.edits.values())
         balance = self._balance()
         if credits + pending > balance:
@@ -400,34 +444,44 @@ class Agent:
         return b
 
     def t_plan_series(self, title, premise, episodeCount, episodeSeconds, genre="fantasy", stylePreset="cinematic",
-                      aspectRatio="9:16", voiceId="af_heart", musicMood="suspense", narration=True, customStyle=None):
+                      aspectRatio="9:16", voiceId="af_heart", musicMood="suspense", storytelling="narrator", customStyle=None):
         if not 1 <= int(episodeCount) <= 20:
             raise ToolError("Episode count must be between 1 and 20.")
         try:
             brief = CreativeBrief.model_validate({
                 "stylePreset": stylePreset, "customStyle": customStyle, "idea": premise, "genre": genre,
                 "aspectRatio": aspectRatio, "targetSeconds": int(episodeSeconds), "voiceId": voiceId,
-                "musicMood": musicMood, "narration": narration,
+                "musicMood": musicMood, "storytelling": storytelling,
             })
         except PydanticError as e:
             raise ToolError(f"Invalid plan: {e.errors(include_url=False)[0]['msg']}")
         ai.moderate(f"{title} {premise} {customStyle or ''}")
         plan = billing.subscription_for(self.org).plan_info
-        if brief.targetSeconds > plan["max_seconds"]:
+        if billing.enabled() and brief.targetSeconds > plan["max_seconds"]:
             raise ToolError(f"The {plan['name']} plan allows episodes up to {plan['max_seconds']} seconds.")
         b = services.create_brief(self.p, brief)
         self.p.series = {"title": title[:200], "premise": premise, "episodeCount": int(episodeCount),
-                         "episodeSeconds": brief.targetSeconds, "briefId": b.id}
+                         "episodeSeconds": brief.targetSeconds, "briefId": b.id,
+                         "storytelling": storytelling, "planTurn": quotes.turn(self.p), "approved": False,
+                         **({"limitUsd": self.p.series["limitUsd"]} if (self.p.series or {}).get("limitUsd") else {})}
         self.p.title = title[:200]
         self.p.save(update_fields=["series", "title", "updated_at"])
         n = int(episodeCount)
         self._act("plan", f"Planned {n} episode{'s' if n > 1 else ''} of {brief.targetSeconds}s")
-        return {"writeCost": n * billing.STORY_CREDITS, "credits": self._balance()}
+        return {"saved": "proposal", "next": "Show the plan and wait for the user to approve it.",
+                "storyboardEstimateUsdPerEpisode": quotes.storyboard_usd(brief.targetSeconds),
+                **({"writeCost": n * billing.STORY_CREDITS, "credits": self._balance()} if billing.enabled() else {})}
 
     def t_write_episodes(self, episodes=None):
         series = self.p.series or {}
         if not series:
             raise ToolError("There's no plan yet. Call plan_series first.")
+        if not plan_approved(series):
+            if quotes.turn(self.p) <= series["planTurn"]:
+                raise ToolError("The user hasn't approved this plan yet. Show it and wait for their next message.")
+            series["approved"] = True
+            self.p.series = series
+            self.p.save(update_fields=["series", "updated_at"])
         if any(t["kind"] == "series" for t in tasks.active_tasks(self.p)):
             raise ToolError("Episodes are already being written.")
         total = series["episodeCount"]
@@ -489,7 +543,7 @@ class Agent:
         total = series.get("episodeCount") or max(stories, default=0)
         if not total:
             raise ToolError("Nothing is written yet.")
-        tier = tier or self.p.render_tier or "lite"
+        tier = "lite" if tier == "lite" else "standard"
         latest = services.episode_videos(self.p)
         open_eps = [n for n in range(1, total + 1) if n not in latest or latest[n].status == VideoStatus.FAILED]
         if episodes:
@@ -511,13 +565,14 @@ class Agent:
             if not picked:
                 raise ToolError("That model isn't available. Call suggest_video_models and use one of its keys.")
             tier = "standard"
+        if tier != "lite":
             plan = billing.subscription_for(self.org).plan_info
-            if seconds > plan["max_seconds"]:
+            if billing.enabled() and seconds > plan["max_seconds"]:
                 raise ToolError(f"The {plan['name']} plan allows episodes up to {plan['max_seconds']} seconds.")
         else:
             services.check_plan(self.org, tier, seconds)
         key = picked["key"] if picked else ""
-        cost = sum(services.render_credits(tier, stories[n].brief.target_seconds, key) for n in nums)
+        cost = sum(billing.video_credits("lite", stories[n].brief.target_seconds) for n in nums)
         self._afford(cost)
         for n in nums:
             services.create_video(self.org, self.user, stories[n], tier, wait=True, model=picked)
@@ -525,8 +580,72 @@ class Agent:
         self.p.save(update_fields=["render_mode", "render_tier", "render_model", "updated_at"])
         services.kick(self.org.id)
         label = f"episode {nums[0]}" if len(nums) == 1 else f"episodes {nums[0]}-{nums[-1]}"
-        self._act("render", f"Started rendering {label} ({picked['name'] if picked else tier})", episodes=nums)
-        return {"episodes": nums, "creditsCharged": cost, "creditsLeft": self._balance()}
+        what = "still-image video" if tier == "lite" else "storyboard"
+        self._act("render", f"Started the {what} for {label}", episodes=nums)
+        return {"episodes": nums, "making": what, "estimateUsd": round(sum(
+                    quotes.storyboard_usd(stories[n].brief.target_seconds) for n in nums), 2),
+                "creditsCharged": cost, "creditsLeft": self._balance()}
+
+    def _storyboard(self, episode):
+        v = services.episode_videos(self.p).get(int(episode))
+        if not v or v.status != VideoStatus.STORYBOARD:
+            raise ToolError(f"Episode {episode} has no storyboard waiting for approval.")
+        return v
+
+    def _quoted(self, v, model):
+        """The price option for a model, but only once the user has had a chance to answer it."""
+        want = (model or "").strip().lower()
+        option = next((o for o in v.quote.get("options", []) if want in (o["model"].lower(), o["name"].lower())), None)
+        if not option:
+            raise ToolError("That model has no price yet. Call get_animation_price with it and show the user.")
+        if quotes.turn(self.p) <= v.quote.get("turn", 0):
+            raise ToolError("The user hasn't answered this price yet. Show it and wait for their next message.")
+        return option
+
+    def t_get_animation_price(self, episode, model=None):
+        v = self._storyboard(episode)
+        want, extra = (model or "").strip().lower(), ""
+        if want:
+            extra = next((m["endpoint"] for m in video_models.catalog()
+                          if want in (m["key"].lower(), m["name"].lower())), "")
+            if not extra:
+                raise ToolError("That model isn't available. Models: "
+                                + ", ".join(m["name"] for m in video_models.catalog()))
+        old = {o["model"]: o["usd"] for o in v.quote.get("options", [])}
+        new = quotes.build(v, extra)
+        if new["options"] and all(old.get(o["model"]) == o["usd"] for o in new["options"]):
+            new["turn"] = v.quote.get("turn", new["turn"])  # nothing new to approve
+        v.quote = new
+        v.save(update_fields=["quote", "updated_at"])
+        return {k: new[k] for k in ("shots", "options", "spentUsd", "limitUsd")}
+
+    def t_make_test_clip(self, episode, model, scene=None):
+        v = self._storyboard(episode)
+        option = self._quoted(v, model)
+        out = services.test_clip(self.org, v, option["model"], self._scene(v, scene) if scene else None)
+        self._act("render", f"Making a test clip of episode {episode} ({out['name']}, ${out['usd']:.2f})",
+                  episodes=[int(episode)])
+        return out
+
+    def t_approve_animation(self, episode, model=None, stillsOnly=False):
+        v = self._storyboard(episode)
+        if stillsOnly:
+            services.finish_with_stills(v)
+            self._act("render", f"Finishing episode {episode} with still images", episodes=[int(episode)])
+            return {"usd": 0}
+        option = self._quoted(v, model)
+        out = services.approve_animation(self.org, v, option["model"])
+        self._act("render", f"Animating episode {episode} ({out['name']}, ${out['usd']:.2f})", episodes=[int(episode)])
+        return out
+
+    def t_set_spending_limit(self, usd):
+        usd = round(float(usd), 2)
+        if not 0 < usd <= 500:
+            raise ToolError("The limit must be between $0.01 and $500.")
+        self.p.series = {**(self.p.series or {}), "limitUsd": usd}
+        self.p.save(update_fields=["series", "updated_at"])
+        self._act("edit", f"Spending limit set to ${usd:.2f} per video")
+        return {"limitUsd": usd}
 
     def t_retry_episode(self, episode):
         v = services.episode_videos(self.p).get(int(episode))
@@ -588,25 +707,30 @@ class Agent:
         e["usd"] += usd
         e["notes"].append(note)
 
-    def t_edit_scene(self, episode, scene, imagePrompt=None, motionPrompt=None, narration=None):
+    def t_edit_scene(self, episode, scene, imagePrompt=None, motionPrompt=None, narration=None, animate=None):
         v = self._video(episode)
         s = self._scene(v, scene)
-        if not (imagePrompt or motionPrompt or narration):
-            raise ToolError("Give a new imagePrompt, motionPrompt or narration.")
+        if not (imagePrompt or motionPrompt or narration) and animate is None:
+            raise ToolError("Give a new imagePrompt, motionPrompt, narration or animate.")
         credits = services.video_credits(v, s.duration_ms / 1000)
         self._afford(credits)
         if imagePrompt:
             ai.moderate(imagePrompt)
             s.image_prompt = imagePrompt
+            s.keyframe_url = s.keyframe_remote_url = s.clip_url = ""
         if motionPrompt:
-            s.motion_prompt = motionPrompt
+            s.motion_prompt, s.clip_url = motionPrompt, ""
+        if animate is not None:
+            s.still = not animate
+            if s.still:
+                s.clip_url = ""
         narration = (narration or "").strip()
         if narration and narration != s.narration:
             ai.moderate(narration)
-            s.narration, s.audio_url, s.words, s.caption_text = narration, "", [], ""
-            s.trim_start_ms = s.trim_end_ms = 0
-        s.keyframe_url = s.keyframe_remote_url = s.clip_url = ""
+            services.set_narration(s, narration)
         s.save()
+        if not s.still and not s.clip_url:
+            self.reanimate.add(v.id)
         self._edit(v, f"regenerated scene {scene}", credits)
         return {"creditsCharged": credits}
 
@@ -730,6 +854,8 @@ class Agent:
                 step = "keyframes"
             elif any(not s.audio_url for s in scenes):
                 step = "voice"
+            elif v.status == VideoStatus.STORYBOARD or (v.tier != "lite" and v.id in self.reanimate):
+                step = "clips"
             else:
                 step = "assembling"
             credits = max(billing.REASSEMBLE_CREDITS, e["credits"])
@@ -806,12 +932,13 @@ def _announce_written(project, brief, done, failed):
         what = f"All {total} episodes" if len(done) == total and total > 1 else (
             "The story" if total == 1 else f"Episode{'s' if len(done) > 1 else ''} {', '.join(map(str, done))}")
         text = (f"{what} of \"{series['title']}\" {'are' if len(done) > 1 else 'is'} written. Read them on the "
-                f"right. Shall I start making the video{'s' if len(done) > 1 else ''}? I'll show you the AI video "
-                "models your credits cover, from quick and cheap to top quality.")
+                f"right. Shall I start making the video{'s' if len(done) > 1 else ''}? I'll draw the storyboard first "
+                f"(about ${quotes.storyboard_usd(brief.target_seconds):.2f} per episode) and show you the exact "
+                "price before animating anything.")
         if failed:
             text += f" Episode{'s' if len(failed) > 1 else ''} {', '.join(map(str, failed))} failed and were refunded."
-        suggestions = (["Yes, make all episodes", "One at a time", "Rewrite episode 1"] if len(done) > 1
-                       else ["Yes, make the video", "Rewrite it first"])
+        suggestions = (["Start with episode 1", "Make all storyboards", "Rewrite episode 1"] if len(done) > 1
+                       else ["Yes, make the storyboard", "Rewrite it first"])
     msg = ChatMessage.objects.create(project=project, role="assistant",
                                      content={"text": text, "suggestions": suggestions})
     Project.objects.filter(pk=project.pk).update(updated_at=msg.created_at)

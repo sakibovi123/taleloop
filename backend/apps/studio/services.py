@@ -1,3 +1,4 @@
+import math
 import time
 
 from django.conf import settings
@@ -9,9 +10,11 @@ from apps.billing import service as billing
 from apps.billing.models import Action
 from pipeline import jobs
 
+from . import ai
 from .models import Brief, ChatMessage, Project, Story, Video, VideoStatus
 
-ACTIVE = [s for s in VideoStatus.values if s not in (VideoStatus.READY, VideoStatus.FAILED)]
+ACTIVE = [s for s in VideoStatus.values
+          if s not in (VideoStatus.READY, VideoStatus.FAILED, VideoStatus.STORYBOARD)]
 RUNNING = [s for s in ACTIVE if s != VideoStatus.WAITING]
 
 
@@ -47,6 +50,8 @@ def latest_stories(project):
 def check_plan(org, tier, seconds):
     if tier not in billing.CREDITS_PER_10S:
         raise ValidationError({"tier": "Must be lite, standard or premium."})
+    if not billing.enabled():
+        return
     plan = billing.subscription_for(org).plan_info
     if tier not in plan["tiers"]:
         raise PermissionDenied(f"The {plan['name']} plan doesn't include the {tier} tier.")
@@ -74,6 +79,8 @@ def render_credits(tier, seconds, model=""):
 def video_credits(v, seconds=None):
     from .video_models import public_key
 
+    if v.approved_usd is None:  # still a storyboard: animation is charged separately, once approved
+        return billing.video_credits("lite", v.story.brief.target_seconds if seconds is None else seconds)
     seconds = v.story.brief.target_seconds if seconds is None else seconds
     return render_credits(v.tier, seconds, public_key(v.model) if v.model else "")
 
@@ -92,8 +99,8 @@ def create_video(org, user, story, tier, aspect=None, voice_id=None, music_mood=
         )
         key = key or f"{'episode' if wait else 'video'}:{v.id}"
         label = f"Episode {story.episode}, " if wait else ""
-        quality = model["name"] if model else tier.title()
-        billing.charge(org, Action.VIDEO_RENDER, render_credits(tier, seconds, model["key"] if model else ""), key,
+        quality = "Still-image" if tier == "lite" else "Storyboard for"
+        billing.charge(org, Action.VIDEO_RENDER, billing.video_credits("lite", seconds), key,
                        video_id=v.id, story_id=story.id, note=f"{label}{quality} video, {seconds}s"[:255])
         v.charge_key = key
         v.save(update_fields=["charge_key"])
@@ -123,6 +130,120 @@ def kick(org_id):
                 jobs.enqueue(v, "planning", charge_key=v.charge_key)
 
 
+def set_narration(scene, text):
+    """New words for a shot; it keeps its speaker when only one person talks in it."""
+    speakers = {x["speaker"] for x in scene.lines or []}
+    scene.narration, scene.audio_url, scene.words, scene.caption_text = text, "", [], ""
+    scene.lines = [{"speaker": speakers.pop() if len(speakers) == 1 else ai.NARRATOR, "text": text}]
+    scene.trim_start_ms = scene.trim_end_ms = 0
+
+
+def approve_animation(org, v, key, usd=None):
+    """Start paid animation at a price the user has seen. Every limit is re-checked here."""
+    from . import quotes, video_models
+
+    if v.status != VideoStatus.STORYBOARD:
+        raise ValidationError({"detail": "This episode has no storyboard waiting for approval."})
+    option = next((o for o in (v.quote or {}).get("options", []) if o["model"] == key), None)
+    picked = video_models.endpoint(key) if option else None
+    if not picked:
+        raise ValidationError({"detail": "Get a price for that model first."})
+    now = quotes.price(quotes.unanimated(v, picked["endpoint"]), picked["endpoint"])
+    quoted = option["usd"] if usd is None else min(float(usd), option["usd"])
+    if now is None or now > quoted * 1.02 + 0.01:
+        v.quote = quotes.build(v, picked["endpoint"])
+        v.save(update_fields=["quote", "updated_at"])
+        raise ValidationError({"detail": "The price has changed. Check the new price and approve it again."})
+    limit, total = quotes.limit(v.project), float(v.cost_usd) + now
+    if total > limit:
+        raise ValidationError({"detail": f"This video would cost ${total:.2f} in total, over your ${limit:.2f} spending "
+                                         "limit. Pick a cheaper model or raise the limit in the chat."})
+    charge_key = f"animate:{v.id}:{time.time_ns()}"
+    with transaction.atomic():
+        if not Video.objects.filter(pk=v.pk, status=VideoStatus.STORYBOARD).update(
+                status=VideoStatus.QUEUED, model=picked["endpoint"], charge_key=charge_key, error="",
+                approved_usd=round(float(v.cost_usd) + now * quotes.MARGIN, 4)):
+            raise ValidationError({"detail": "This episode is already being animated."})
+        billing.charge(org, Action.VIDEO_RENDER, _usd_credits(now), charge_key, video_id=v.id,
+                       note=f"Animate episode {v.story.episode} with {picked['name']}"[:255])
+        jobs.enqueue(v, "clips", charge_key=charge_key)
+    return {"name": picked["name"], "usd": now, "credits": _usd_credits(now) if billing.enabled() else 0}
+
+
+def _usd_credits(usd):
+    return max(1, math.ceil(usd / settings.USD_PER_CREDIT))
+
+
+def finish_with_stills(v):
+    """Finish without paying for more animation: shots without a clip stay still images."""
+    if v.status != VideoStatus.STORYBOARD:
+        raise ValidationError({"detail": "This episode has no storyboard waiting."})
+    with transaction.atomic():
+        v.scenes.filter(clip_url="").update(still=True)
+        Video.objects.filter(pk=v.pk).update(status=VideoStatus.QUEUED, error="")
+        jobs.enqueue(v, "assembling", charge_key=v.charge_key)
+
+
+def test_clip(org, v, key, scene=None):
+    """Animate one shot so the user can judge a model before paying for the whole episode."""
+    from . import quotes, video_models
+
+    if v.status != VideoStatus.STORYBOARD:
+        raise ValidationError({"detail": "This episode has no storyboard waiting."})
+    option = next((o for o in (v.quote or {}).get("options", []) if o["model"] == key), None)
+    picked = video_models.endpoint(key) if option else None
+    scene = scene or quotes.test_scene(v)
+    if not picked or not scene:
+        raise ValidationError({"detail": "Get a price for that model first."})
+    usd = quotes.price([scene], picked["endpoint"])
+    if usd is None:
+        raise ValidationError({"detail": "The price for that model isn't available right now."})
+    if float(v.cost_usd) + usd > quotes.limit(v.project):
+        raise ValidationError({"detail": "A test clip would go over your spending limit."})
+    charge_key = f"test:{v.id}:{time.time_ns()}"
+    with transaction.atomic():
+        v.quote = {**v.quote, "testModel": picked["endpoint"], "testClipScene": scene.idx + 1}
+        if not Video.objects.filter(pk=v.pk, status=VideoStatus.STORYBOARD).update(status=VideoStatus.QUEUED,
+                                                                                   quote=v.quote):
+            raise ValidationError({"detail": "This episode is already being animated."})
+        billing.charge(org, Action.VIDEO_RENDER, _usd_credits(usd), charge_key, video_id=v.id, note="Test clip")
+        jobs.enqueue(v, "testclip", scene=scene, chain=False, charge_key=charge_key)
+    return {"name": picked["name"], "usd": usd, "scene": scene.idx + 1}
+
+
+def on_storyboard(video_id, test=False, error=""):
+    """The render stopped before paid animation: price it from the real shots and ask in the chat."""
+    from . import quotes
+
+    v = Video.objects.select_related("project", "story__brief").get(pk=video_id)
+    v.quote = quotes.build(v, v.model)
+    v.status, v.progress, v.error = VideoStatus.STORYBOARD, 60, ""
+    v.save(update_fields=["quote", "status", "progress", "error", "updated_at"])
+    kick(v.project.organization_id)
+    if not v.project.series:
+        return
+    n, q = v.story.episode, v.quote
+    if test and error:
+        intro = f"The test clip for episode {n} didn't work: {error[:160]}."
+    elif test:
+        intro = f"The test clip is ready: it's shot {q.get('testClipScene')} in episode {n}'s storyboard. Is this the look you want?"
+    else:
+        intro = (f"Episode {n}'s storyboard is ready: {v.scenes.count()} shots with voices. Look through it on the right "
+                 "and tell me what to change.")
+    if not q["options"]:
+        _say(v.project, f"{intro}\n\nI couldn't read the animation prices just now, so nothing will start. Ask me for the "
+                        "price again in a few minutes.", ["Check the price again"])
+        return
+    rows = "\n".join(f"- **{o['name']}**: ${o['usd']:.2f}{' (recommended)' if o.get('recommended') else ''}"
+                     for o in q["options"])
+    best = next((o for o in q["options"] if o.get("recommended")), q["options"][0])
+    first = [] if test and not error else [f"Make a test clip with {best['name']}"]
+    _say(v.project, f"{intro}\n\nNothing more is spent until you approve. Animating all {q['shots']} shots costs:\n{rows}"
+                    f"\n\nSo far this episode has cost ${q['spentUsd']:.2f}. Your limit per video is ${q['limitUsd']:.2f}."
+                    + (f" A test clip first costs about ${best['testClipUsd']:.2f}." if first and best["testClipUsd"] else ""),
+         [*first, f"Animate with {best['name']} for ${best['usd']:.2f}", "Change a shot"])
+
+
 def reassemble(org, v, from_voice=False):
     key = f"reassemble:{v.id}:{int(time.time() * 1000)}"
     billing.charge(org, Action.VIDEO_REASSEMBLE, billing.REASSEMBLE_CREDITS, key, video_id=v.id, note="Re-assemble")
@@ -130,7 +251,10 @@ def reassemble(org, v, from_voice=False):
         if from_voice:
             v.scenes.update(audio_url="", words=[])
         Video.objects.filter(pk=v.pk).update(status=VideoStatus.QUEUED, progress=80, error="")
-        jobs.enqueue(v, "voice" if from_voice else "assembling", chain=from_voice, charge_key=key)
+        # A storyboard goes back to waiting for approval; it must not be assembled without its animation.
+        waiting = v.status == VideoStatus.STORYBOARD
+        step = "voice" if from_voice else "clips" if waiting else "assembling"
+        jobs.enqueue(v, step, chain=step != "assembling", charge_key=key)
     v.refresh_from_db()
     return v
 
@@ -167,13 +291,13 @@ def on_render_finished(video_id, charge_key, ok, error=""):
             _say(p, f"I couldn't apply the edits to episode {n}: {error[:200]}. Your credits were refunded.",
                  [f"Retry episode {n}"])
         return
-    if not charge_key.startswith(("episode:", "retry:")):
+    if not charge_key.startswith(("episode:", "retry:", "animate:")):
         return
     if not ok:
         _say(p, f"Episode {n} failed to render ({error[:160]}). Your credits for it were refunded.",
              [f"Retry episode {n}"])
     latest = episode_videos(p)
-    pending = [e for e, x in latest.items() if x.status in ACTIVE]
+    pending = [e for e, x in latest.items() if x.status in ACTIVE or x.status == VideoStatus.STORYBOARD]
     if p.render_mode == "one_by_one" and ok:
         rendered = {e for e, x in latest.items() if x.status == VideoStatus.READY}
         nxt = next((e for e in range(1, total + 1) if e not in latest), None)

@@ -8,9 +8,10 @@ from PIL import Image, ImageDraw
 
 from apps.studio.styles import ASPECT_SIZES
 from providers.fake import _font
-from providers.media import local_path, public_url, run_ffmpeg, video_dir
+from providers.media import local_path, media_duration, public_url, run_ffmpeg, video_dir
 
 FPS = 30
+MAX_STRETCH = 1.25
 MUSIC_DIR = Path(settings.BASE_DIR) / "assets" / "music"
 
 
@@ -84,9 +85,12 @@ def render_segment(scene, w, h, work, captions=True):
     out = work / f"seg_{scene.idx:02d}.mp4"
     inputs, filters = [], []
     if clip and clip.exists():
-        inputs += ["-stream_loop", "-1", "-i", str(clip)]
-        filters.append(f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps={FPS},"
-                       f"trim=duration={dur},setpts=PTS-STARTPTS,setsar=1[base]")
+        # Clips are never looped: a short one is slowed a little, then its last frame is held.
+        stretch = min(MAX_STRETCH, max(1.0, dur / max(0.1, media_duration(clip))))
+        inputs += ["-i", str(clip)]
+        filters.append(f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+                       f"setpts={stretch:.4f}*(PTS-STARTPTS),fps={FPS},"
+                       f"tpad=stop_mode=clone:stop_duration={dur:.3f},trim=duration={dur},setpts=PTS-STARTPTS,setsar=1[base]")
     else:
         inputs += ["-i", str(local_path(scene.keyframe_url))]
         filters.append(f"[0:v]scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2},"

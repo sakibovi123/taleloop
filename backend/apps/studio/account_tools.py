@@ -46,11 +46,16 @@ def get_account(m: Membership):
     plan = sub.plan_info
     others = (Membership.objects.filter(user=m.user).exclude(organization=m.organization)
               .select_related("organization").order_by("created_at"))
-    return {
+    out = {
         "you": {"name": m.user.first_name or None, "email": m.user.email, "role": m.role,
                 "youCan": ROLE_CAN.get(m.role, "")},
         "workspace": m.organization.name,
         "otherWorkspaces": [x.organization.name for x in others],
+    }
+    if not billing.enabled():
+        return {**out, "credits": "Turned off: everything is free and there are no plan limits."} # Just for now
+    return {
+        **out,
         "plan": {"id": sub.plan, "name": plan["name"], "monthlyCredits": plan["monthly_credits"],
                  "tiers": plan["tiers"], "maxSecondsPerVideo": plan["max_seconds"]},
         "credits": sub.credits_balance,
@@ -108,6 +113,8 @@ def get_usage(m: Membership, limit=20):
     month = UsageLedger.objects.filter(organization=org, created_at__gte=month_start).aggregate(
         spent=Sum("credits", filter=Q(credits__lt=0)), added=Sum("credits", filter=Q(credits__gt=0)))
     rows = UsageLedger.objects.filter(organization=org).order_by("-created_at")[:_limit(limit)]
+    if not billing.enabled():
+        return {"credits": "Turned off: nothing is charged."}
     return {
         "creditsBalance": billing.subscription_for(org).credits_balance,
         "thisMonth": {"creditsSpent": -(month["spent"] or 0), "creditsAdded": month["added"] or 0},

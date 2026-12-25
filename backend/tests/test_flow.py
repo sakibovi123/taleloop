@@ -21,7 +21,8 @@ def brief(seconds=15, idea="A kids story about a brave snail", preset="cartoon")
             "musicMood": "calm", "voiceId": "af_heart"}
 
 
-@override_settings(SIGNUP_ENABLED=True, MEDIA_ROOT=TMP_MEDIA, TASKS_EAGER=True, FAKE_LLM_STREAM_SECONDS=0)
+@override_settings(SIGNUP_ENABLED=True, MEDIA_ROOT=TMP_MEDIA, TASKS_EAGER=True, FAKE_LLM_STREAM_SECONDS=0,
+                   CREDITS_ENABLED=True)
 class FlowTests(TestCase):
     @classmethod
     def tearDownClass(cls):
@@ -121,6 +122,17 @@ class FlowTests(TestCase):
         r = self.c.post(f"/api/v1/projects/{p['id']}/messages", {"text": "Batman fights Superman"}, format="json")
         self.assertEqual(r.status_code, 400)
         self.assertIn("copyrighted", r.json()["detail"])
+
+    @override_settings(CREDITS_ENABLED=False)
+    def test_credits_off_is_free_and_unlimited(self):
+        _, story = self.make_story()
+        Subscription.objects.filter(organization_id=self.org_id).update(credits_balance=0)
+        r = self.c.post(f"/api/v1/stories/{story['id']}/videos", {"tier": "premium", "idempotencyKey": "free"},
+                        format="json")
+        self.assertEqual(r.status_code, 202, r.content)  # Free plan, empty wallet, premium tier: still allowed
+        self.assertEqual(self.balance(), 0)
+        self.assertEqual(UsageLedger.objects.get(idempotency_key="free").credits, 0)
+        self.assertFalse(self.c.get("/api/v1/billing").json()["creditsEnabled"])
 
     def test_viewer_cannot_generate_and_orgs_are_isolated(self):
         p, _ = self.make_story()

@@ -13,6 +13,8 @@ def hide_provider(text):
 
 
 class ProviderError(Exception):
+    retryable = True  # False when trying the same request again would only cost more
+
     def __init__(self, message=""):
         super().__init__(hide_provider(message))
 

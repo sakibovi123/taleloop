@@ -15,12 +15,12 @@ need the same volume and Railway volumes can't be shared between services.
 
 ## 1. Create the project
 
-1. Railway → **New Project** → **Deploy from GitHub repo** → pick `taleloop`.
+1. Railway → **New Project** → **Deploy from GitHub repo** → pick `postlume`.
 2. Railway creates one service. Open it → **Settings**:
    - **Service name:** `backend` (the frontend expects this exact name, see step 3)
    - **Root Directory:** `/backend`
    - **Config file path:** `/backend/railway.json`
-3. **+ Create** → **GitHub Repo** → `taleloop` again for the second service:
+3. **+ Create** → **GitHub Repo** → `postlume` again for the second service:
    - **Service name:** `frontend`
    - **Root Directory:** `/frontend`
    - **Config file path:** `/frontend/railway.json`

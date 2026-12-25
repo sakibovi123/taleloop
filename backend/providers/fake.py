@@ -13,7 +13,7 @@ import json
 from django.conf import settings
 from PIL import Image, ImageDraw, ImageFont
 
-from apps.studio.schemas import CreativeBrief, DirectorReply, ScenePlan, SeriesOutline, StoryOut
+from apps.studio.schemas import CreativeBrief, DirectorReply, ScenePlan, Scenario, SeriesOutline, StoryOut
 
 from .base import ImageResult, TtsResult, VideoResult, even_word_timings
 
@@ -46,6 +46,8 @@ class FakeLlm:
                 out.characters = hint["characters"]
         elif schema is SeriesOutline:
             out = self._series(hint)
+        elif schema is Scenario:
+            out = self._scenario(hint)
         elif schema is ScenePlan:
             out = self._scenes(hint)
         elif "shotCount" in hint:
@@ -139,6 +141,8 @@ class FakeLlm:
                 script.append(line)
                 words += len(line.split())
             lines = lines[2:] + [rng.choice(lines)]
+        if brief.get("storytelling", "narrator") != "narrator":
+            script = [f"{(hero, 'Pip')[i % 2]}: {line}" for i, line in enumerate(script)]
         hook = script[0] if "hook" not in instruction else "What if a lighthouse could sing?"
         story = StoryOut(
             title=f"The Humming Lighthouse{' (revised)' if instruction else ''}",
@@ -150,39 +154,41 @@ class FakeLlm:
                 {"name": "Pip", "role": "sidekick",
                  "visualDescription": "tiny round glowing blue creature with big eyes and stubby arms"},
             ],
-            script=" ".join(script),
+            script=("\n" if brief.get("storytelling", "narrator") != "narrator" else " ").join(script),
             estimatedSeconds=round(words / WORDS_PER_SECOND),
         )
         return story
 
     def _scenes(self, hint):
-        story, guide = hint["story"], hint["styleGuide"]
-        chars = {c["name"]: c["visualDescription"] for c in story["characters"]}
+        lines, chars = hint["scenario"]["lines"], [c["name"] for c in hint["story"]["characters"]]
         groups, cur = [], []
-        for s in _sentences(story["script"]):
-            cur.append(s)
-            if len(" ".join(cur).split()) >= 14:
-                groups.append(" ".join(cur))
+        for n, line in enumerate(lines, 1):
+            cur.append(n)
+            if sum(len(lines[k - 1]["text"].split()) for k in cur) >= 10:
+                groups.append(cur)
                 cur = []
-        if cur:
-            groups.append(" ".join(cur))
+        groups += [cur] if cur else []
         if len(groups) < 2:
-            groups = groups * 2
+            groups.append([])
+        cameras = ["tracking shot", "handheld pan left", "crane up", "orbit right", "slow push in"]
         scenes = []
-        cameras = ["slow push in", "pan left", "slow pull out", "pan right", "tilt up"]
-        for i, g in enumerate(groups[:20]):
-            present = [n for n in chars if n in g] or list(chars)[:1]
-            desc = "; ".join(f"{n}: {chars[n]}" for n in present)
+        for i, g in enumerate(groups[:50]):
+            text = " ".join(lines[n - 1]["text"] for n in g)
+            present = [n for n in chars if n in text or any(lines[k - 1]["speaker"] == n for k in g)] or chars[:1]
             scenes.append({
-                "narration": g,
-                "durationSeconds": min(10, max(2, len(g.split()) / WORDS_PER_SECOND)),
-                "shot": f"Scene {i + 1}: {g[:80]}",
-                "camera": cameras[i % len(cameras)],
-                "characters": present,
-                "imagePrompt": f"{guide}. {desc}. {g}",
-                "motionPrompt": f"{cameras[i % len(cameras)]}, gentle natural motion",
+                "lines": g, "durationSeconds": min(8, max(2, len(text.split()) / WORDS_PER_SECOND)),
+                "shot": f"Shot {i + 1}: {text[:80]}", "camera": cameras[i % len(cameras)], "characters": present,
+                "imagePrompt": text or "The empty room after everyone has left",
+                "motionPrompt": f"{present[0] if present else 'The wind'} turns, steps forward and reaches out as dust swirls",
             })
-        return ScenePlan(styleGuide=guide, scenes=scenes)
+        return ScenePlan(scenes=scenes)
+
+    def _scenario(self, hint):
+        numbers, half = list(range(1, len(hint["lines"]) + 1)), (len(hint["lines"]) + 1) // 2
+        return Scenario(scenes=[
+            {"location": place, "timeOfDay": "night", "characters": [c["name"] for c in hint["story"]["characters"]],
+             "action": "They search the room and find a door", "emotion": "worried to hopeful", "lines": part}
+            for place, part in (("lighthouse stairs", numbers[:half]), ("lamp room", numbers[half:])) if part])
 
 
 def _num(pattern, text, default=None, cast=int):
@@ -221,6 +227,18 @@ class FakeAgent:
         st, t = self.state, self.text
         if not st.get("series"):
             return self.plan()
+        if not st["series"].get("planApproved", True):
+            if any(w in t for w in ["yes", "approve", "looks good", "go ahead", "write"]):
+                return self.calls(("write_episodes", {}))
+            return self.reply("What should I change in the plan?", ["Looks good, write it"])
+        waiting = next((e for e in st.get("episodes") or [] if (e.get("video") or {}).get("awaitingApproval")), None)
+        if waiting and any(w in t for w in ["animate", "test clip", "still images"]):
+            prices = waiting["video"]["awaitingApproval"]["prices"]
+            pick = next((o for o in prices if o["name"].lower() in t), next((o for o in prices if o["recommended"]), prices[0]))
+            args = {"episode": waiting["episode"], "model": pick["model"]}
+            if "still images" in t:
+                return self.calls(("approve_animation", {"episode": waiting["episode"], "stillsOnly": True}))
+            return self.calls(("make_test_clip" if "test clip" in t else "approve_animation", args))
         if st.get("writingInProgress"):
             return self.reply("I'm still writing the episodes. I'll post here as soon as they're done.")
         episodes = st.get("episodes") or []
@@ -233,12 +251,12 @@ class FakeAgent:
         wants_render = any(w in t for w in ["yes", "start", "make", "render", "go ahead", "sure", "next", "rest",
                                             "one at a time", "all at once"])
         if wants_render and not _num(r"scene\s*(\d+)", t):
-            mode = "one_by_one" if any(w in t for w in ["one at a time", "one by one", "next", "start episode"]) else (
+            mode = "one_by_one" if any(w in t for w in ["one at a time", "one by one", "next", "start episode", "start with"]) else (
                 "all" if any(w in t for w in ["all", "rest", "every"]) or len(episodes) == 1 else None)
             if mode is None:
                 return self.reply("Great! Should I make all episodes at once, or one at a time so you can review "
                                   "each before the next?", ["All at once", "One at a time"])
-            args = {"mode": mode, "tier": "lite"}
+            args = {"mode": mode, "tier": settings.FAKE_AGENT_TIER}
             if ep and "start episode" in t:
                 args["episodes"] = [ep]
             return self.calls(("render_episodes", args))
@@ -266,8 +284,9 @@ class FakeAgent:
                 "premise": idea[:400], "episodeCount": max(1, min(20, count)),
                 "episodeSeconds": max(15, min(180, seconds)), "genre": genre, "stylePreset": preset,
                 "aspectRatio": "16:9" if "youtube" in t or "landscape" in t else "9:16", "voiceId": "am_fenrir"
-                if genre == "horror" else "af_heart", "musicMood": "dark" if genre == "horror" else "calm"}
-        return self.calls(("plan_series", plan), ("write_episodes", {}))
+                if genre == "horror" else "af_heart", "musicMood": "dark" if genre == "horror" else "calm",
+                "storytelling": "narrator" if "narrator" in t else "dialogue" if "talk" in t else "mixed"}
+        return self.calls(("plan_series", plan))
 
     def edit(self, ep):
         t, st = self.text, self.state
@@ -312,19 +331,27 @@ class FakeAgent:
 
     def summary(self):
         r = self.results[-1]
-        if "writeCost" in r or r.get("started"):
+        if r.get("saved"):
+            s = self.state["series"]
+            return (f"Here's my plan: \"{s['title']}\", {s['episodeCount']} episode(s) of {s['episodeSeconds']} seconds, "
+                    f"told with {s['storytelling']}. Do you approve it?")
+        if "usd" in r:
+            return "On it. I'll tell you here when it's ready."
+        if r.get("started"):
             n = (self.state.get("series") or {}).get("episodeCount") or len(r.get("episodes") or [])
-            return f"Plan saved. I'm writing all {n} episodes now; I'll post here when they're ready."
+            return f"I'm writing all {n} episodes now; I'll post here when they're ready."
         if "creditsLeft" in r:
             eps = r["episodes"]
             return (f"Rendering {'episode ' + str(eps[0]) if len(eps) == 1 else f'{len(eps)} episodes'} now "
-                    f"({r['creditsCharged']} credits). I'll tell you when {'it is' if len(eps) == 1 else 'they are'} ready.")
+                    f"({r['making']}). I'll tell you when {'it is' if len(eps) == 1 else 'they are'} ready.")
         if "title" in r and "words" in r:
             return f"Rewrote it: \"{r['title']}\" ({r['words']} words)."
         return "On it. I'm applying your edit now and will let you know when the new version is ready."
 
     def next_suggestions(self):
         r = self.results[-1]
+        if r.get("saved"):
+            return ["Looks good, write it", "Change the style"]
         if "creditsLeft" in r:
             return ["Change the music", "Make the voice deeper"]
         return []

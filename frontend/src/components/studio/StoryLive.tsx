@@ -3,6 +3,7 @@
 import { Feather, Quote, RotateCcw } from "lucide-react";
 
 import { TaskProgress } from "@/components/fx";
+import { useSession } from "@/components/session";
 import { Button, Card, cx, Label } from "@/components/ui";
 import { useTask } from "@/lib/useTask";
 import type { Character, GenTask } from "@/lib/types";
@@ -20,6 +21,7 @@ export function StoryLive({
   onDone: (task: GenTask) => void;
   onBack: () => void;
 }) {
+  const { creditsEnabled } = useSession();
   const task = useTask(initial, (t) => t.status === "done" && onDone(t));
   const p = task.partial as { title?: string; logline?: string; hook?: string; script?: string; characters?: Partial<Character>[] };
   const writing = task.stage;
@@ -29,7 +31,7 @@ export function StoryLive({
       <Card className="animate-fade-up space-y-4 text-center">
         <p className="text-lg font-semibold">The story couldn&apos;t be written</p>
         <p className="mx-auto max-w-md rounded-2xl border border-bad/30 bg-bad/10 px-4 py-2.5 text-sm text-bad">{task.error}</p>
-        <p className="text-xs text-mute">Your credit was refunded.</p>
+        {creditsEnabled && <p className="text-xs text-mute">Your credit was refunded.</p>}
         <Button onClick={onBack}>
           <RotateCcw className="size-4" /> Back
         </Button>

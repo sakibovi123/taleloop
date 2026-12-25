@@ -45,6 +45,8 @@ VOICES = [
     {"id": "am_michael", "label": "Calm male"},
     {"id": "am_fenrir", "label": "Deep male"},
     {"id": "af_bella", "label": "Bright female"},
+    {"id": "am_puck", "label": "Playful young male"},
+    {"id": "af_sky", "label": "Light young female"},
     {"id": "bf_emma", "label": "British female"},
     {"id": "bm_george", "label": "British male"},
 ]

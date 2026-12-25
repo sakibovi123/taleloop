@@ -2,7 +2,7 @@
 
 > AI content studio: connect Instagram, Facebook and YouTube, chat with an AI to pick a video style (or write your own prompt), get a strong story, and turn that story into a finished video. Publishing and scheduling come in Phase 2.
 
-- **Domain:** taleloop.ai (taleloop.com is taken)
+- **Domain:** postlume.ai
 - **Status:** planning
 - **Date:** 2026-10-27
 
@@ -294,7 +294,7 @@ Design: dark creator aesthetic (reuse mergedguard's token setup in `globals.css`
 ## 11. Repository structure
 
 ```text
-taleloop/
+postlume/
 ├── package.json                 # pnpm workspace; `pnpm dev` runs api + web (+ worker)
 ├── packages/shared/src/         # schemas.ts, types.ts, api.ts, billing.ts, styles.ts (presets)
 ├── apps/

@@ -38,7 +38,7 @@ class FakeStatus:
 
 
 @override_settings(SIGNUP_ENABLED=True, MEDIA_ROOT=TMP_MEDIA, TASKS_EAGER=True, FAL_KEY="test", GENERATE_POLL_SECONDS=0, USD_PER_CREDIT=0.05,
-                   GENERATE_CHARGE_CREDITS=True)
+                   GENERATE_CHARGE_CREDITS=True, CREDITS_ENABLED=True)
 class GenerateTests(TestCase):
     @classmethod
     def tearDownClass(cls):

@@ -1,6 +1,7 @@
 import math
 from decimal import Decimal
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import F
 
@@ -11,6 +12,11 @@ from .models import PLANS, Action, Subscription, UsageLedger
 CREDITS_PER_10S = {"lite": 1, "standard": 5, "premium": 10}
 STORY_CREDITS = 1
 REASSEMBLE_CREDITS = 1
+
+
+def enabled():
+    """Whether credits are charged and plan limits enforced (settings.CREDITS_ENABLED)."""
+    return settings.CREDITS_ENABLED
 
 
 def video_credits(tier, seconds):
@@ -51,6 +57,14 @@ def charge(org, action, credits, key, *, video_id=None, story_id=None, note=""):
     existing = UsageLedger.objects.filter(idempotency_key=key).first()
     if existing:
         return existing
+    if not enabled():
+        # Credits are off: keep a free ledger row so provider cost (add_cost) is still tracked per action.
+        try:
+            with transaction.atomic():
+                return UsageLedger.objects.create(organization=org, action=action, credits=0, idempotency_key=key,
+                                                  video_id=video_id, story_id=story_id, note=note)
+        except IntegrityError:
+            return UsageLedger.objects.get(idempotency_key=key)
     subscription_for(org)
     with transaction.atomic():
         updated = Subscription.objects.filter(organization=org, credits_balance__gte=credits).update(

@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 
 import { useSession } from "@/components/session";
 import { Badge, Button, Card, cx, ErrorText, Label, Select, Spinner, Textarea } from "@/components/ui";
+import { StoryboardCard } from "@/components/studio/StoryboardCard";
 import { aspectClass, isActive, RenderPipeline, StatusBadge } from "@/components/video-bits";
 import { api, videoCredits } from "@/lib/api";
 import type { Billing, Scene, StylesInfo, Video } from "@/lib/types";
@@ -25,6 +26,7 @@ export function VideoPanel({
 }) {
   const router = useRouter();
   const { can } = useSession();
+  const charging = billing?.creditsEnabled ?? false;
   const [video, setVideo] = useState<Video | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState("");
@@ -81,7 +83,11 @@ export function VideoPanel({
 
   return (
     <div className="space-y-5">
-      {video.status !== "ready" && <RenderPipeline video={video} />}
+      {video.status === "storyboard" ? (
+        <StoryboardCard video={video} busy={busy} canApprove={can("creator")} onRun={run} />
+      ) : (
+        video.status !== "ready" && <RenderPipeline video={video} />
+      )}
 
       <Card className={cx("space-y-5", video.status === "ready" && "animate-scale-in")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -102,7 +108,7 @@ export function VideoPanel({
         </div>
         {video.status === "failed" && (
           <div className="space-y-3 rounded-2xl border border-bad/30 bg-bad/10 p-4 text-sm">
-            <p className="text-bad">The render failed and your credits were refunded.</p>
+            <p className="text-bad">The render failed{charging && " and your credits were refunded"}.</p>
             <p className="font-mono text-xs break-all text-mute">{video.error}</p>
             {can("creator") && (
               <Button onClick={() => run("retry", () => api.retryVideo(video.id))} loading={busy === "retry"}>
@@ -208,7 +214,7 @@ export function VideoPanel({
               })
             }
           >
-            <RefreshCw className="size-4" /> Apply & re-assemble · {billing?.quotes.video_reassemble ?? 1} credit
+            <RefreshCw className="size-4" /> Apply & re-assemble{charging && ` · ${billing!.quotes.video_reassemble} credit`}
           </Button>
         </Card>
       )}
@@ -224,8 +230,8 @@ export function VideoPanel({
               scene={s}
               video={video}
               disabled={active || !!busy}
-              regenCost={billing ? videoCredits(billing.quotes.scene_regenerate_per_10s, video.tier, s.durationMs / 1000) : null}
-              reassembleCost={billing?.quotes.video_reassemble ?? 1}
+              regenCost={charging ? videoCredits(billing!.quotes.scene_regenerate_per_10s, video.tier, s.durationMs / 1000) : null}
+              reassembleCost={charging ? billing!.quotes.video_reassemble : null}
               onVideo={accept}
             />
           ))}
@@ -247,7 +253,7 @@ function SceneRow({
   video: Video;
   disabled: boolean;
   regenCost: number | null;
-  reassembleCost: number;
+  reassembleCost: number | null;
   onVideo: (v: Video) => void;
 }) {
   const { can } = useSession();
@@ -320,7 +326,7 @@ function SceneRow({
               })
             }
           >
-            <Save className="size-4" /> Save caption & re-assemble · {reassembleCost}
+            <Save className="size-4" /> Save caption & re-assemble{reassembleCost !== null && ` · ${reassembleCost}`}
           </Button>
           <label className="block">
             <Label>Image prompt</Label>

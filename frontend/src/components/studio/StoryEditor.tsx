@@ -57,8 +57,9 @@ export function StoryEditor({
   const dirty = (["title", "logline", "hook", "script"] as const).some((k) => draft[k] !== story[k]) ||
     JSON.stringify(draft.characters) !== JSON.stringify(story.characters);
   const seconds = brief?.targetSeconds ?? story.estimatedSeconds;
-  const allowed = billing?.planInfo.tiers ?? ["lite"];
-  const cost = billing ? videoCredits(billing.quotes.video_render_per_10s, render.tier, seconds) : null;
+  const charging = billing?.creditsEnabled ?? false;
+  const allowed = charging ? billing!.planInfo.tiers : TIERS.map((t) => t.id);
+  const cost = charging ? videoCredits(billing!.quotes.video_render_per_10s, render.tier, seconds) : null;
 
   async function run(label: string, fn: () => Promise<unknown>) {
     setBusy(label);
@@ -214,7 +215,7 @@ export function StoryEditor({
         <Stagger index={5}>
           <Card className="space-y-3">
             <h3 className="flex items-center gap-2 text-sm font-semibold">
-              <Wand2 className="size-4 text-accent" /> Ask the AI to revise · 1 credit
+              <Wand2 className="size-4 text-accent" /> Ask the AI to revise{charging && " · 1 credit"}
             </h3>
             <div className="flex flex-wrap gap-1.5">
               {QUICK.map((q) => (
@@ -250,7 +251,7 @@ export function StoryEditor({
               {TIERS.map((t) => {
                 const ok = allowed.includes(t.id);
                 const active = render.tier === t.id;
-                const c = billing ? videoCredits(billing.quotes.video_render_per_10s, t.id, seconds) : null;
+                const c = charging ? videoCredits(billing!.quotes.video_render_per_10s, t.id, seconds) : null;
                 const Icon = t.icon;
                 return (
                   <button
@@ -267,7 +268,9 @@ export function StoryEditor({
                     </span>
                     <p className="font-semibold">{t.label}</p>
                     <p className="text-xs text-mute">{t.detail}</p>
-                    <p className={cx("mt-2 text-xs font-medium", active ? "text-accent" : "text-ink/70")}>{ok ? `${c} credits` : "Upgrade plan"}</p>
+                    {charging && (
+                      <p className={cx("mt-2 text-xs font-medium", active ? "text-accent" : "text-ink/70")}>{ok ? `${c} credits` : "Upgrade plan"}</p>
+                    )}
                   </button>
                 );
               })}

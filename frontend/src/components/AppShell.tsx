@@ -147,6 +147,7 @@ function Sidebar({
   onCloseDrawer: () => void;
 }) {
   const pathname = usePathname();
+  const { creditsEnabled } = useSession();
 
   return (
     <>
@@ -168,7 +169,7 @@ function Sidebar({
         <nav className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 py-2">
           <LumenLink collapsed={collapsed} active={pathname.startsWith("/assistant")} onClick={onCloseDrawer} />
           <div className={cx("mx-1 my-2 h-px bg-white/[0.06]", collapsed && "lg:mx-2")} />
-          {NAV.map(({ href, label, icon: Icon }) => {
+          {NAV.filter((n) => creditsEnabled || n.href !== "/billing").map(({ href, label, icon: Icon }) => {
             const active = pathname.startsWith(href);
             return (
               <Link
@@ -210,7 +211,7 @@ function Sidebar({
 }
 
 function TopBar({ onOpenDrawer }: { onOpenDrawer: () => void }) {
-  const { credits, can } = useSession();
+  const { credits, creditsEnabled, can } = useSession();
 
   return (
     <header className="sticky top-0 z-20 border-b border-white/[0.06] bg-bg/70 backdrop-blur-xl">
@@ -222,13 +223,15 @@ function TopBar({ onOpenDrawer }: { onOpenDrawer: () => void }) {
           <Logo />
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          <Link
-            href="/billing"
-            className="hidden items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-sm hover:border-accent/40 sm:flex"
-          >
-            <Zap className="size-3.5 fill-accent text-accent" />
-            <span className="font-semibold tabular-nums">{credits ?? "–"}</span>
-          </Link>
+          {creditsEnabled && (
+            <Link
+              href="/billing"
+              className="hidden items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-sm hover:border-accent/40 sm:flex"
+            >
+              <Zap className="size-3.5 fill-accent text-accent" />
+              <span className="font-semibold tabular-nums">{credits ?? "–"}</span>
+            </Link>
+          )}
           {can("creator") && (
             <Link
               href="/studio"

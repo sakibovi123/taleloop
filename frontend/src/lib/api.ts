@@ -173,6 +173,8 @@ export const api = {
     request<Video>("PATCH", `/videos/${id}`, body),
   deleteVideo: (id: number) => request("DELETE", `/videos/${id}`),
   retryVideo: (id: number) => request<Video>("POST", `/videos/${id}/retry`),
+  approveVideo: (id: number, body: { action: "animate" | "test" | "stills"; model?: string; usd?: number }) =>
+    request<Video>("POST", `/videos/${id}/approve`, body),
   reassemble: (id: number) => request<Video>("POST", `/videos/${id}/reassemble`),
   duplicateVideo: (id: number) => request<ProjectDetail>("POST", `/videos/${id}/duplicate`),
   downloadUrl: (id: number) => `${BASE}/videos/${id}/download`,

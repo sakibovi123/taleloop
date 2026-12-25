@@ -392,7 +392,7 @@ class SceneRegenerateView(APIView):
         narration = (request.data.get("narration") or "").strip()
         if narration and narration != s.narration:
             ai.moderate(narration)
-            s.narration, s.audio_url, s.words, s.caption_text = narration, "", [], ""
+            services.set_narration(s, narration)
         s.keyframe_url = s.keyframe_remote_url = s.clip_url = ""
         s.save()
         key = request.data.get("idempotencyKey") or f"scene:{s.id}:{int(time.time() * 1000)}"
@@ -400,6 +400,30 @@ class SceneRegenerateView(APIView):
                        key, video_id=v.id, note=f"Regenerate scene {s.idx + 1}")
         Video.objects.filter(pk=v.pk).update(status=VideoStatus.QUEUED, error="")
         jobs.enqueue(v, "keyframes", scene=s, chain=True, charge_key=key)
+        v.refresh_from_db()
+        return Response(video_dto(v, scenes=True), status=202)
+
+
+class ApproveView(APIView):
+    """The storyboard's buttons. The price shown is sent back, so a changed price is never accepted by accident."""
+
+    throttle_classes = [GenerationThrottle]
+
+    def post(self, request, pk):
+        m, v = _video(request, pk, Role.CREATOR)
+        action, model = request.data.get("action") or "animate", str(request.data.get("model") or "")
+        if action == "stills":
+            services.finish_with_stills(v)
+        elif action == "test":
+            services.test_clip(m.organization, v, model)
+        elif action == "animate":
+            try:
+                usd = float(request.data["usd"])
+            except (KeyError, TypeError, ValueError):
+                raise ValidationError({"usd": "Send the price you're approving."})
+            services.approve_animation(m.organization, v, model, usd)
+        else:
+            raise ValidationError({"action": "Must be animate, test or stills."})
         v.refresh_from_db()
         return Response(video_dto(v, scenes=True), status=202)
 

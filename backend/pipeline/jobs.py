@@ -10,12 +10,13 @@ from django.utils import timezone
 from apps.billing import service as billing
 from apps.studio.models import RenderJob, Video, VideoStatus
 
-from .steps import STEPS
+from .steps import STEPS, NeedsApproval
 from providers.base import hide_provider
 
 log = logging.getLogger("postlume.worker")
 MAX_ATTEMPTS = 3
 ORDER = RenderJob.STEPS
+SHOWN_AS = {"testclip": "clips"}
 
 
 def enqueue(video, step, scene=None, chain=True, charge_key=""):
@@ -40,9 +41,21 @@ def run(job):
     video = Video.objects.select_related("story__brief").get(pk=job.video_id)
     log.info("job %s: video %s step %s scene %s (attempt %s)", job.pk, video.pk, job.step, job.scene_id, job.attempts)
     try:
-        Video.objects.filter(pk=video.pk).update(status=job.step, error="")
+        Video.objects.filter(pk=video.pk).update(status=SHOWN_AS.get(job.step, job.step), error="")
         cost = STEPS[job.step](video, job.scene)
+    except NeedsApproval:
+        job.status, job.finished_at = "done", timezone.now()
+        job.save(update_fields=["status", "finished_at"])
+        _paused(video.pk, test=False)
+        return
     except Exception as e:
+        if job.step == "testclip":
+            job.status, job.error, job.finished_at = "failed", hide_provider(e), timezone.now()
+            job.save(update_fields=["status", "error", "finished_at"])
+            log.warning("test clip failed: %s", job.error)
+            _refund(job)
+            _paused(video.pk, test=True, error=job.error)
+            return
         _failed(job, video, e)
         return
     with transaction.atomic():
@@ -56,8 +69,28 @@ def run(job):
         if job.chain and job.step != "assembling":
             nxt = ORDER[ORDER.index(job.step) + 1]
             enqueue(video, nxt, scene=job.scene, chain=True, charge_key=job.charge_key)
+    if job.step == "testclip":
+        _paused(video.pk, test=True)
     if job.step == "assembling":
         _finished(video.pk, job.charge_key, ok=True)
+
+
+def _paused(video_id, test, error=""):
+    """Animation costs real money, so the render stops here until the user approves a price."""
+    from apps.studio import services
+
+    try:
+        services.on_storyboard(video_id, test=test, error=error)
+    except Exception:
+        log.exception("storyboard hook failed for video %s", video_id)
+        Video.objects.filter(pk=video_id).update(status=VideoStatus.STORYBOARD)
+
+
+def _refund(job):
+    from apps.billing.models import UsageLedger
+
+    entry = UsageLedger.objects.filter(idempotency_key=job.charge_key).first() if job.charge_key else None
+    billing.refund(entry, note=f"Refund: {job.step} failed")
 
 
 def _finished(video_id, charge_key, ok, error=""):
@@ -72,7 +105,7 @@ def _finished(video_id, charge_key, ok, error=""):
 def _failed(job, video, exc):
     detail = hide_provider(f"{type(exc).__name__}: {exc}")
     log.warning("job %s failed: %s\n%s", job.pk, detail, traceback.format_exc())
-    if job.attempts < MAX_ATTEMPTS:
+    if job.attempts < MAX_ATTEMPTS and getattr(exc, "retryable", True):
         job.status = "queued"
         job.error = detail
         job.run_after = timezone.now() + timedelta(seconds=5 * 2 ** job.attempts)
@@ -81,16 +114,13 @@ def _failed(job, video, exc):
     job.status, job.error, job.finished_at = "failed", detail, timezone.now()
     job.save(update_fields=["status", "error", "finished_at"])
     Video.objects.filter(pk=video.pk).update(status=VideoStatus.FAILED, error=detail[:2000])
-    from apps.billing.models import UsageLedger
-
-    entry = UsageLedger.objects.filter(idempotency_key=job.charge_key).first() if job.charge_key else None
-    billing.refund(entry, note=f"Refund: {job.step} failed")
+    _refund(job)
     _finished(video.pk, job.charge_key, ok=False, error=str(exc))
 
 
 def retry(video, charge_key=""):
     """Resume a failed video from the step that failed. Finished scenes are kept."""
-    failed = video.jobs.filter(status="failed").order_by("-id").first()
+    failed = video.jobs.filter(status="failed").exclude(step="testclip").order_by("-id").first()
     step = failed.step if failed else "planning"
     Video.objects.filter(pk=video.pk).update(status=VideoStatus.QUEUED, error="")
     return enqueue(video, step, scene=failed.scene if failed else None, chain=True, charge_key=charge_key)

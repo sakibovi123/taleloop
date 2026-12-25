@@ -142,28 +142,32 @@ def credits_for_key(key, seconds):
 
 
 def suggest(balance, seconds, episodes=1, style=""):
-    """Top models the wallet can pay for at this length, best style fit first, plus the cheap lite option."""
+    """The best models for this story, never filtered by price or balance.
+
+    The configured premium model (settings.FAL_VIDEO_MODEL_PREMIUM) leads as the curated top-quality pick; the
+    rest are ranked by fit with the style, then by price per second as a rough stand-in for quality. The first
+    option is the recommendation. Credit costs are only included while the credit system is on.
+    """
+    charging = billing.enabled()
     words = STYLE_WORDS.get(style, [style.lower()] if style else [])
     ranked = []
     for order, m in enumerate(catalog()):
-        per = credits(m, seconds)
         text = " ".join([m["name"], m["blurb"], *m["tags"]]).lower()
         fit = sum(1 for w in words if w and w in text)
-        ranked.append((per * episodes > balance, -fit, order, m, per))
-    ranked.sort(key=lambda r: r[:3])
-    options = [
-        {"model": m["key"], "name": m["name"], "about": m["blurb"], "creditsPerEpisode": per,
-         "creditsTotal": per * episodes, "affordable": not over}
-        for over, _fit, _order, m, per in ranked
-    ]
-    affordable = [o for o in options if o["affordable"]][:TOP]
-    lite = billing.video_credits("lite", seconds)
-    return {
-        "balance": balance,
-        "episodes": episodes,
-        "secondsPerEpisode": seconds,
-        "options": affordable,
-        "cheapestUnaffordable": None if affordable else next(iter(options), None),
-        "lite": {"name": "Lite (no AI motion)", "about": "Still images with a slow camera pan and zoom. Fast and cheap.",
-                 "creditsPerEpisode": lite, "creditsTotal": lite * episodes, "affordable": lite * episodes <= balance},
-    }
+        curated = m["endpoint"] == settings.FAL_VIDEO_MODEL_PREMIUM  # the deliberate top-quality pick leads
+        ranked.append((not curated, -fit, -m["usdPerSecond"], order, m))
+    ranked.sort(key=lambda r: r[:4])
+    options = []
+    for *_rank, m in ranked[:TOP]:
+        o = {"model": m["key"], "name": m["name"], "about": m["blurb"],
+             "roughUsdPerEpisode": round(m["usdPerSecond"] * seconds, 2)}
+        if charging:
+            per = credits(m, seconds)
+            o.update(creditsPerEpisode=per, creditsTotal=per * episodes, affordable=per * episodes <= balance)
+        options.append(o)
+    if options:
+        options[0]["recommended"] = True
+    out = {"episodes": episodes, "secondsPerEpisode": seconds, "options": options}
+    if charging:
+        out["balance"] = balance
+    return out
